@@ -6,6 +6,43 @@ before you upgrade.
 
 ## 1.0.0-rc.1 (2026-10-25)
 
+### Added (2026-11-10): what `amwalpay/ecr-php` added after `abf69d3`
+
+Brought level with `amwalpay/ecr-php` at `ad4392a`. No existing method changed signature or was
+removed. Wire formats of the existing operations are unchanged.
+
+- **Settlement**, which closes the terminal's current batch and prints the settlement receipt:
+  `EcrOpenedSession.settlement()`, `EcrTerminal.settlement()` (`SETTLEMENT`),
+  `EcrWebServiceTerminal.settlement()` (`/Ecr/settle`), `supportsSettlement()`, the `EcrSettlement`
+  result family (`Settled`, `NothingToSettle`, `NotSettled`, `SettlementFailed`), `EcrSettlementTotal`
+  and `EcrTransactionType.Settlement`. It is not in `menuOptions()`. Affected: an exhaustive `switch`
+  over the type. Action: add a case.
+- **Web Service check reachability**: `EcrOpenedSession.checkReachability()` and
+  `EcrWebServiceTerminal.probeReachability()` post `/Ecr/CheckReachability`.
+- **USB cable**: `UsbCableLink`, `EcrSessionPlan.usesUsbCable()`, `EcrSessions.usbCableTerminal()`, the
+  `usbChannel` option of `EcrSessions.open()`, `SerialEcrChannel` (optional `serialport` package) and
+  `SerialPorts` with `SerialPortChoice`, `ConnectedPorts` and `SerialPortBinding`.
+- **USB accessory**: `UsbAccessoryEcrChannel` and `NodeUsbAccessoryBus` (optional `usb` package, version
+  2). **Neither cable path has been run against a real terminal.**
+- `WebServiceRequests.inquiry()`, `.settle()` and `.checkReachability()`, `WebServiceOperation.Settle`
+  and `.CheckReachability`, and an optional `deadline` on `WebServiceApi.postJson()`.
+- **Example till**: manual settlement, check reachability, USB cable terminals with a device picker
+  (`GET /api/serial-ports`), and Close receipt on a settled result. `@amwalpay/ecr-react` gains
+  `client.serialPorts()`, `client.settle()`, `client.reachability()` and `useTransaction().settle()`.
+- `tools/fake-pos-server.mjs` answers `SETTLEMENT`.
+
+### Fixed (2026-11-10)
+
+- **Web Service: an approved answer containing an invalid byte or a byte order mark was reported as
+  `Failed`** ("not valid JSON"), though the money had moved. It is now read as .NET and the Wi-Fi path
+  read it: no byte order mark, an invalid byte becomes U+FFFD.
+- **Web Service: connecting no longer has its own limit.** One deadline now covers connect and answer,
+  as in .NET. Affected: a Hub that cannot be reached at all now takes the whole deadline (140 s through
+  `plan()`) to fail, not 10 s.
+- A key pasted with a non-breaking space is trimmed in `plan()`, as .NET `Trim()` does.
+- `formatDuration()` rounds a half to even, as `Math.Round`. A Web Service inquiry by reference checks
+  the IDs before the reference.
+
 ### Fixed (2026-10-26)
 
 - `transactionDateTime` (and Web Service `requestDateTime`) is documented and tested as the
@@ -73,5 +110,4 @@ SIT evidence and release approval are complete (see [docs/release.md](docs/relea
 
 ### Not included
 
-- Manual settlement: blocked until the POS-599 contract is final and versioned.
-- USB/cable and Bluetooth transports.
+- Bluetooth: not offered by the Windows SDK either.

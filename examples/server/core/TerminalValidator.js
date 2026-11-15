@@ -9,7 +9,7 @@ export class TerminalValidator {
   static DEFAULT_PORT = '9100';
 
   /** @returns field => message; empty when valid */
-  static validate({ name, serial, mode, ip, port, terminalId, merchantId }) {
+  static validate({ name, serial, mode, ip, port, terminalId, merchantId, comPort = '' }) {
     const errors = {};
     if (name.trim() === '') errors.name = 'Enter a terminal name';
     // The serial is the terminal's identity, so it is required for every mode.
@@ -28,10 +28,14 @@ export class TerminalValidator {
       if (merchantId.trim() === '') errors.merchantId = 'Enter the merchant ID';
       else if (!isNumeric(merchantId)) errors.merchantId = 'The merchant ID must be numeric';
     }
+    if (mode.isUsbCable()) {
+      if (comPort.trim() === '') errors.comPort = 'Choose the USB device this cable uses';
+      else if (!isPortName(comPort)) errors.comPort = 'Choose a USB device. Windows assigns its COM port from the device serial';
+    }
     return errors;
   }
 
-  static toTerminal({ name, serial, mode, ip, port, terminalId, merchantId }) {
+  static toTerminal({ name, serial, mode, ip, port, terminalId, merchantId, comPort = '' }) {
     return new Terminal({
       serialNumber: serial.trim(),
       name: name.trim(),
@@ -40,6 +44,7 @@ export class TerminalValidator {
       port: mode.isIpBased() ? (isInt(port) ? Number(port.trim()) : Number(TerminalValidator.DEFAULT_PORT)) : 0,
       terminalId: terminalId.trim(),
       merchantId: merchantId.trim(),
+      comPort: mode.isUsbCable() ? comPort.trim() : '',
     });
   }
 }
@@ -48,6 +53,11 @@ export class TerminalValidator {
 function isNumeric(value) {
   const v = value.trim();
   return /^[0-9]{1,19}$/.test(v) && BigInt(v) <= 9_223_372_036_854_775_807n;
+}
+
+function isPortName(value) {
+  const text = value.trim();
+  return text !== '' && text.length <= 260 && !/[\s"']/.test(text);
 }
 
 function isInt(value) {

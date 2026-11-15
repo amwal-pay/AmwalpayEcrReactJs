@@ -85,4 +85,5 @@ the same sources produce the same archive contents.
 | Package names, version, repository, support matrix, release/rollback instructions | This page, [compatibility.md](compatibility.md) |
 | Exact artifacts consumed by the example and verified in SIT | Example: done (`npm run verify-artifact`). SIT: pending |
 | Integration guide and API reference published and linked from the task | Written ([integration-guide.md](integration-guide.md), [api-reference.md](api-reference.md)); publishing and linking: pending |
-| Manual settlement | Blocked on POS-599; not in this release |
+| Manual settlement | Implemented (`SETTLEMENT`, `/Ecr/settle`). SIT against a real terminal and Hub: pending |
+| USB cable and USB accessory | Implemented. SIT against a real terminal: pending |

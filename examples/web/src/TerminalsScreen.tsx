@@ -1,11 +1,11 @@
-import { ApiError, useTerminals, type MetaView, type TerminalForm, type TerminalView } from '@amwalpay/ecr-react';
+import { ApiError, useEcrClient, useTerminals, type MetaView, type SerialPortView, type TerminalForm, type TerminalView } from '@amwalpay/ecr-react';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { SettingsCards, type SettingsHandle } from './SettingsCards';
 import type { ScreenHandle } from './TransactionScreen';
 import { afterRender, Text, useAnnounce, useConfirm } from './ui';
 
 type Inputs = 'name' | 'serial' | 'ip' | 'port' | 'merchantId' | 'terminalId';
-const ERROR_KEYS = ['name', 'serial', 'mode', 'ip', 'port', 'merchantId', 'terminalId'] as const;
+const ERROR_KEYS = ['name', 'serial', 'mode', 'ip', 'port', 'merchantId', 'terminalId', 'comPort'] as const;
 type ErrorKey = (typeof ERROR_KEYS)[number];
 type Errors = Partial<Record<ErrorKey, string>>;
 
@@ -20,6 +20,7 @@ const byEdit = (serial: string) => document.querySelector<HTMLButtonElement>(`#t
 export const TerminalsScreen = forwardRef<ScreenHandle, { meta: MetaView; active: boolean }>(function TerminalsScreen({ meta, active }, ref) {
   const announce = useAnnounce();
   const confirm = useConfirm();
+  const client = useEcrClient();
   const { terminals, notice: listNotice, loaded, refresh, add, save, remove } = useTerminals();
   const [notice, setNotice] = useState<string | null>(null);
   const settingsRef = useRef<SettingsHandle>(null);
@@ -54,6 +55,42 @@ export const TerminalsScreen = forwardRef<ScreenHandle, { meta: MetaView; active
   const opener = useRef<HTMLElement | null>(null);
   const modeView = meta.modes.find((m) => m.value === mode);
 
+  // USB cable ----------------------------------------------------------------------------
+  const USB_CABLE = 1;
+  const comSelect = useRef<HTMLSelectElement>(null);
+  const [ports, setPorts] = useState<SerialPortView[]>([]);
+  const [comPort, setComPort] = useState('');
+  const savedCable = useRef('');
+  const portsRequest = useRef(0);
+
+  async function loadPorts(saved: string, serial = values.serial) {
+    const request = ++portsRequest.current;
+    // Drop whatever the list was showing. The answer below is the live list.
+    setPorts([]);
+    setComPort('');
+    try {
+      const data = await client.serialPorts(serial.trim(), saved);
+      if (request !== portsRequest.current) return;
+      setPorts(data.ports);
+      setComPort(data.selected);
+    } catch {
+      if (request === portsRequest.current) setPorts([]);
+    }
+  }
+
+  function chooseMode(value: number) {
+    setMode(value);
+    if (value === USB_CABLE) void loadPorts(comPort || savedCable.current);
+  }
+
+  /** A typed serial that equals a plugged-in device's USB serial selects that device. */
+  function followSerial(serial: string) {
+    if (mode !== USB_CABLE) return;
+    const typed = serial.trim().toLowerCase();
+    const match = typed === '' ? undefined : ports.find((p) => p.deviceSerial.toLowerCase() === typed);
+    if (match) setComPort(match.selection);
+  }
+
   function openEditor(existing: TerminalView | null, trigger: HTMLElement) {
     opener.current = trigger;
     setEditing({ original: existing?.serialNumber ?? null, title: existing ? 'Terminal' : 'Add terminal' });
@@ -66,7 +103,12 @@ export const TerminalsScreen = forwardRef<ScreenHandle, { meta: MetaView; active
       merchantId: existing?.merchantId ?? '',
       terminalId: existing?.terminalId ?? '',
     });
-    setMode(existing?.ecrMode ?? defaultMode);
+    const startMode = existing?.ecrMode ?? defaultMode;
+    setMode(startMode);
+    savedCable.current = existing?.comPort ?? '';
+    setPorts([]);
+    setComPort('');
+    if (startMode === USB_CABLE) void loadPorts(savedCable.current, existing?.serialNumber ?? '');
     setErrors({});
     dialog.current?.showModal();
     inputs.name.current?.focus();
@@ -87,6 +129,7 @@ export const TerminalsScreen = forwardRef<ScreenHandle, { meta: MetaView; active
   /** A field being edited loses its own message. */
   const edit = (key: Inputs, value: string) => {
     setValues((v) => ({ ...v, [key]: value }));
+    if (key === 'serial') followSerial(value);
     const errorKey: ErrorKey = key;
     if (errors[errorKey]) setErrors((e) => ({ ...e, [errorKey]: undefined }));
   };
@@ -101,6 +144,7 @@ export const TerminalsScreen = forwardRef<ScreenHandle, { meta: MetaView; active
       port: values.port,
       terminalId: values.terminalId,
       merchantId: values.merchantId,
+      comPort: mode === USB_CABLE ? comPort : '',
     };
     setSaving(true);
     try {
@@ -119,6 +163,7 @@ export const TerminalsScreen = forwardRef<ScreenHandle, { meta: MetaView; active
       const visible: Inputs[] = ['name', 'serial', 'ip', 'port', 'merchantId', 'terminalId'];
       const first = visible.find((k) => fields[k] && !inputs[k].current?.closest('[hidden]'));
       if (first) inputs[first].current?.focus();
+      else if (fields.comPort) comSelect.current?.focus();
       announce(Object.values(fields).find(Boolean) ?? 'The terminal could not be saved');
     } finally {
       setSaving(false);
@@ -213,7 +258,7 @@ export const TerminalsScreen = forwardRef<ScreenHandle, { meta: MetaView; active
                       value={m.value}
                       aria-describedby={m.hint ? hintId : undefined}
                       checked={mode === m.value}
-                      onChange={() => setMode(m.value)}
+                      onChange={() => chooseMode(m.value)}
                     />
                     <span>
                       {m.label}
@@ -229,6 +274,34 @@ export const TerminalsScreen = forwardRef<ScreenHandle, { meta: MetaView; active
               {field('ip', 'IP address', { inputMode: 'decimal', spellCheck: false },
                 'Use the IP shown on the POS terminal under the card logos. Default port is 9100. On the same PC (tools/fake-pos-server.mjs), try 127.0.0.1.')}
               {field('port', 'Port', { inputMode: 'numeric' }, 'Optional. Blank means 9100.')}
+            </div>
+
+            <div id="t-usb" hidden={mode !== USB_CABLE}>
+              <div className="field">
+                <label htmlFor="t-com">USB device</label>
+                <div className="row">
+                  <select
+                    ref={comSelect}
+                    id="t-com"
+                    aria-describedby="e-t-comPort h-t-com"
+                    aria-invalid={invalid('comPort')}
+                    value={comPort}
+                    onChange={(e) => {
+                      setComPort(e.target.value);
+                      if (errors.comPort) setErrors((prev) => ({ ...prev, comPort: undefined }));
+                    }}
+                  >
+                    {ports.map((p) => <option key={p.selection} value={p.selection}>{p.label || p.name}</option>)}
+                  </select>
+                  <button id="t-com-refresh" type="button" className="outlined" onClick={() => void loadPorts(comPort || savedCable.current)}>Refresh</button>
+                </div>
+                <Text className="error" id="e-t-comPort" text={errors.comPort} />
+                <p className="caption" id="h-t-com">
+                  Windows assigns the COM port from this device's serial number. The same terminal on another USB socket can get a different COM.
+                  This till remembers the serial and looks the COM up again when you start a sale. The line is 115200 baud, 8 data bits, no parity, 1 stop bit.
+                  Choose MediaTek USB VCOM. Refresh after you plug the cable in.
+                </p>
+              </div>
             </div>
 
             <div id="t-web" hidden={mode !== 4}>

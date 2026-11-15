@@ -1,6 +1,8 @@
 import { Amount } from './Amount.js';
 import { EcrConfig } from './EcrConfig.js';
+import { EcrReachability } from './EcrReachability.js';
 import { EcrTransactionType } from './EcrTransactionType.js';
+import { EcrWireResponse } from './EcrWireResponse.js';
 import { InvalidRequestException } from './exception/InvalidRequestException.js';
 import { ConnectionLost, Malformed } from './failure/Failure.js';
 import { EcrMessage } from './internal/EcrMessage.js';
@@ -15,8 +17,10 @@ import {
   type EcrInquiry,
   type EcrReceiptClosed,
   type EcrResult,
+  type EcrSettlement,
   Failed,
   InquiryFailed,
+  SettlementFailed,
 } from './result/results.js';
 import { FinancialGuard } from './safety/FinancialGuard.js';
 import type { HttpTransport } from './webservice/http/HttpTransport.js';
@@ -124,9 +128,9 @@ export class EcrWebServiceTerminal {
     if (Validate.isBlank(originalReference)) {
       throw new InvalidRequestException("An inquiry by reference needs the original's reference");
     }
-    const original = MerchantReference.resolve(originalReference);
     const ids = this.backendIds();
     if (ids === null) return new InquiryFailed(merchantReference, new Malformed(INVALID_IDS));
+    const original = MerchantReference.resolve(originalReference);
     const [reference, body] = this.build(EcrTransactionType.Inquiry, ids, merchantReference, {
       originalTransactionDate: transactionDate,
       originalMerchantReference: original,
@@ -162,6 +166,55 @@ export class EcrWebServiceTerminal {
     Json.write(body);
     WebServiceHttpLog.operation(this.logger, EcrTransactionType.CloseReceipt.messageType(), reference, this.terminalSerial, ids[0], ids[1]);
     return WireReaders.toReceiptClosed(await this.api.postJson(WebServiceOperation.CloseReceipt, body), reference);
+  }
+
+  /**
+   * Posts `/Ecr/settle`. Confirm with the cashier before calling: the Hub
+   * starts the close as soon as the request arrives. The answer is read the
+   * same way as a Wi-Fi `SETTLEMENT`.
+   *
+   * @param merchantReference This request's own id. Blank: generated.
+   */
+  async settlement(merchantReference = ''): Promise<EcrSettlement> {
+    const ids = this.backendIds();
+    if (ids === null) return new SettlementFailed(merchantReference, new Malformed(INVALID_IDS));
+    const [reference, body] = this.plain(ids, merchantReference, WebServiceOperation.Settle);
+    const response = await this.api.postJson(WebServiceOperation.Settle, body);
+    if (EcrWebServiceTerminal.lost(response)) {
+      const reason = response.str('message');
+      return new SettlementFailed(reference, new ConnectionLost(reason !== '' ? reason : 'The Web Service did not answer'));
+    }
+    return WireReaders.toSettlement(response, reference, this.ecrConfig.minorUnitDigits);
+  }
+
+  /**
+   * Posts `/Ecr/CheckReachability` with the probe budget, so a Hub that does
+   * not answer does not consume the sale's response timeout. A sale does not
+   * call this.
+   */
+  async probeReachability(): Promise<EcrReachability> {
+    const origin = this.api.routes().hub();
+    let url: URL;
+    try {
+      url = new URL(origin);
+    } catch {
+      return new EcrReachability(false, origin, 0, 'The Web Service address is not a URL', origin);
+    }
+    const host = url.hostname;
+    const port = url.port !== '' ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
+
+    const ids = this.backendIds();
+    if (ids === null) return new EcrReachability(false, host, port, INVALID_IDS, origin);
+
+    const [, body] = this.plain(ids, '', WebServiceOperation.CheckReachability);
+    const response = await this.api.postJson(WebServiceOperation.CheckReachability, body, this.ecrConfig.probeTimeout);
+    const envelope = EcrWireResponse.parse(response);
+    if (EcrWebServiceTerminal.lost(response) || !envelope.success) {
+      let reason = response.str('message');
+      if (reason === '') reason = envelope.displayMessage();
+      return new EcrReachability(false, host, port, reason !== '' ? reason : 'The terminal is not reachable', origin);
+    }
+    return new EcrReachability(true, host, port, null, origin);
   }
 
   /**
@@ -204,11 +257,32 @@ export class EcrWebServiceTerminal {
     // A transport failure is synthesised as an answer with no data, which
     // would read as "not found", and a till told nothing was taken may
     // charge again. It is a failed lookup, not a finding.
-    if (response.str('nextStep') === WebServiceApi.UNKNOWN_OUTCOME_STEP && response.get('data') === null) {
+    if (EcrWebServiceTerminal.lost(response)) {
       const reason = response.str('message');
       return new InquiryFailed(reference, new ConnectionLost(reason !== '' ? reason : 'The Web Service did not answer'));
     }
     return WireReaders.toInquiry(response, reference, this.ecrConfig.minorUnitDigits);
+  }
+
+  /** A transport failure synthesised as an answer: no data, and a request to inquire. */
+  private static lost(response: JsonObject): boolean {
+    return response.str('nextStep') === WebServiceApi.UNKNOWN_OUTCOME_STEP && response.get('data') === null;
+  }
+
+  private plain(ids: Ids, merchantReference: string, operation: WebServiceOperation): [string, JsonObject] {
+    const [reference, body] = WebServiceMessage.buildPlain({
+      merchantId: ids[0],
+      terminalId: ids[1],
+      terminalSerial: this.terminalSerial,
+      secureHashKey: this.ecrConfig.secureHashKey,
+      currencyCode: this.ecrConfig.currencyCode,
+      ecrId: this.ecrConfig.ecrId,
+      merchantReference,
+      transactionDateTime: EcrMessage.timestamp(this.ecrConfig),
+    });
+    Json.write(body); // refuses text that is not UTF-8, before anything is sent
+    WebServiceHttpLog.operation(this.logger, operation.label(), reference, this.terminalSerial, ids[0], ids[1]);
+    return [reference, body];
   }
 
   private build(

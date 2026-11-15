@@ -37,6 +37,7 @@ export interface WebServiceMessageParts {
 export class WebServiceMessage {
   /** @returns the reference and the (signed) body */
   static build(type: EcrTransactionType, parts: WebServiceMessageParts): [string, JsonObject] {
+    if (type === EcrTransactionType.Settlement) return WebServiceMessage.buildPlain(parts);
     if (type === EcrTransactionType.CloseReceipt) return WebServiceMessage.buildCloseReceipt(parts);
     if (type === EcrTransactionType.Receipt) throw new LogicException('Receipt is not a Web Service operation');
 
@@ -118,6 +119,32 @@ export class WebServiceMessage {
       .set('transactionDateTime', wireDateTime)
       .set('requestDateTime', wireDateTime)
       .set('originalMerchantReference', MerchantReference.resolve(originalMerchantReference));
+
+    return [reference, secureHashKey === '' ? body : WebServiceSecureHash.withHash(body, secureHashKey)];
+  }
+
+  /**
+   * Hub `/Ecr/settle` and `/Ecr/CheckReachability` share this body: identity,
+   * currency, both timestamps, then `secureHashValue`. The path selects the
+   * operation, so there is no `messageType`.
+   */
+  static buildPlain(parts: WebServiceMessageParts): [string, JsonObject] {
+    const {
+      merchantId, terminalId, terminalSerial, secureHashKey, currencyCode = '512', ecrId = 'ECR01',
+      merchantReference = '', transactionDateTime = '',
+    } = parts;
+    const reference = MerchantReference.resolve(merchantReference);
+    const wireDateTime = transactionDateTime !== '' ? transactionDateTime : WebServiceMessage.now();
+    const body = new JsonObject()
+      .set('version', EcrMessage.PROTOCOL_VERSION)
+      .set('merchantId', merchantId)
+      .set('terminalId', terminalId)
+      .set('terminalSerial', terminalSerial)
+      .set('ecrId', ecrId)
+      .set('merchantReference', reference)
+      .set('currencyCode', currencyCode)
+      .set('transactionDateTime', wireDateTime)
+      .set('requestDateTime', wireDateTime);
 
     return [reference, secureHashKey === '' ? body : WebServiceSecureHash.withHash(body, secureHashKey)];
   }

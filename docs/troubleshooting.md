@@ -8,7 +8,7 @@ lines show what was sent and received, with the key shown only as `configured`.
 
 | Symptom | Cause and fix |
 |---|---|
-| `plan.issues()`: *Wi-Fi/CABLE secure hash key is not configured* / *Web Service secure hash key is not configured* | The key for **this link** is empty. Wi-Fi and Web Service use different keys; check which one `signingKeyLabel()` names. |
+| `plan.issues()`: *Wi-Fi/CABLE secure hash key is not configured* / *Web Service secure hash key is not configured* | The key for **this link** is empty. Wi-Fi and USB cable share the Wi-Fi key; Web Service uses a different one. Check which one `signingKeyLabel()` names. |
 | *Secure hash key must be an even-length hex string of at least 16 characters* | A space, a newline, a missing character, or a key that is not hex. Paste it again from Amwal. |
 | *Merchant ID must be numeric* / *Terminal ID must be numeric* | Web Service IDs are whole numbers (as `long.TryParse`: 64-bit, white space and a sign allowed). |
 | `InvalidArgumentException` from `new EcrConfig({...})` | The message names the setting: timeouts positive, `minorUnitDigits` 0-4, port 1-65535, key hex, timezone a zone name like `Asia/Muscat` (not `+04:00`). |
@@ -41,13 +41,45 @@ lines show what was sent and received, with the key shown only as `configured`.
 | `CloseReceiptRefused` | Firmware without `CLOSE_RECEIPT`. The receipt stays up; press back on the terminal. |
 | `ReceiptUnavailable` *The receipt could not be generated* | The backend has not published one. Try again later; the transaction is unaffected. |
 
+## USB cable
+
+| Symptom | Cause and fix |
+|---|---|
+| `LogicException` *USB cable sessions require a channel factory* | Pass `usbChannel: () => new SerialEcrChannel(port)` to `EcrSessions.open()`. |
+| `Unreachable` *USB cable needs the 'serialport' package* | Run `npm install serialport` on the server. `serialport` 13 needs Node 20 or later; on Node 18 install version 12. |
+| `Unreachable` *Windows has not assigned a COM port to this terminal* | No port is chosen. Plug the terminal in and pick it from `SerialPorts.listFor()`. |
+| Probe: *Windows is not listing COM8* / `Unreachable` *The port 'COM8' does not exist.* | The cable is unplugged, or Windows gave the terminal another COM number. Store `SerialPortChoice.selection()` (the USB serial) and open `(await SerialPorts.portFor(saved)).port` for each sale. |
+| `Unreachable` *Access to the port 'COM8' is denied* | Another program or server process has the port open. Only one process can hold a COM port: close the other program, or turn the guard on so a second request gets `Busy`. |
+| The terminal is not listed at all | The MediaTek USB VCOM driver is missing: Device Manager shows an unknown device. Install the driver from Amwal. Linux: the Node user needs the `dialout` group for `/dev/ttyACM0`. |
+| `Timeout` on every cable sale | The terminal profile is not USB cable, or the cable is charge-only. Check the ECR mode on the terminal and use a data cable. |
+| `ConnectionLost` on a cable sale | The cable was pulled or the terminal restarted after the request was written. Outcome unknown: the SDK inquires once; reconcile if it is still unknown. |
+
+## Settlement
+
+| Symptom | Cause and fix |
+|---|---|
+| `NotSettled`, `responseCode` `96`, empty `status` | The terminal is busy or not on its idle screen. Finish or close the current screen (`closeReceipt()`), then settle again. |
+| `NotSettled`, `status` `MISMATCH` | The terminal's and the host's counts differ; `uploadedTransactions` says how many went up. The batch is still open: contact Amwal before settling again. |
+| `NotSettled` with no status from an older terminal | The firmware does not know `SETTLEMENT`. Settle from the terminal's own menu. |
+| `SettlementFailed` | The answer was lost. The batch may or may not have closed. Settling again is safe: a closed batch answers `NothingToSettle`. |
+
+## USB accessory channel
+
+| Symptom | Cause and fix |
+|---|---|
+| `Unreachable` *USB accessory needs the 'usb' package, version 2* | Run `npm install usb@2` on the server. Version 3 has a different API. |
+| `Unreachable` *Could not open the terminal on the cable. Install the USB driver Amwal provides* | The WinUSB driver is not attached to the terminal. The SDK does not install one. |
+| `Unreachable` *This machine refused access to the USB device* | Linux: give the Node user access with a udev rule. |
+| *A USB device is connected but it is not a terminal in accessory mode* | The terminal is not plugged in, or the POS app is not on USB cable mode. |
+| `ConnectionLost` *it left accessory mode* | The cable was pulled or the POS app left USB cable mode after the request went out. Outcome unknown: inquire by reference. |
+
 ## Web Service
 
 | Symptom | Cause and fix |
 |---|---|
 | `Failed` *SSL certificate problem: … (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)* or *SELF_SIGNED_CERT_IN_CHAIN* | A TLS-inspecting proxy or private CA sits between the till and the Hub. Pass its root certificate (PEM) as `caBundlePath`, or set `NODE_EXTRA_CA_CERTS` for the process. Never set `NODE_TLS_REJECT_UNAUTHORIZED=0`. |
 | `Failed` *Could not resolve host (ENOTFOUND)* / *Failed to connect* | Outbound HTTPS blocked: proxy, firewall or DNS. The built-in transport does not use `HTTPS_PROXY`; behind a proxy, pass an `HttpTransport` that goes through it. This is an unknown outcome: the request may have reached the Hub before the failure. |
-| `Failed` *Timed out after 2m 20s* | The Hub did not answer within 140 s. Reconcile by reference. If the page gives up before 140 s, something in front of the server (reverse proxy, load balancer) has a shorter timeout — but the payment itself carries on in the server. |
+| `Failed` *Timed out after 2m 20s* | The Hub did not connect and answer within 140 s. Reconcile by reference. If the page gives up before 140 s, something in front of the server (reverse proxy, load balancer) has a shorter timeout — but the payment itself carries on in the server. |
 | `Declined` *secureHashValue mismatch* / HTTP 401 | Wrong key: the Web Service key, not the Wi-Fi key. The Hub refused the request; nothing moved. |
 | `Declined` *RequestDateTimeIsRequired*, or "The request timestamp is outside the accepted window" | The till's clock or time zone disagrees with the terminal's. Check the machine's clock and time zone (Windows: Settings > Time & language), and that `TZ` is not set to another zone for the Node process. Leave `EcrConfig` `timezone` unset so the SDK uses the machine's local time, as the Windows SDK does. |
 | `NotFound` right after a lost sale | The Hub has no record yet, or the date filter excluded it: inquire by reference without a date. Not proof that nothing was charged. |

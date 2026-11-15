@@ -1,4 +1,4 @@
-type TypeValue = 'Sale' | 'Void' | 'Refund' | 'Inquiry' | 'Receipt' | 'CloseReceipt';
+type TypeValue = 'Sale' | 'Void' | 'Refund' | 'Inquiry' | 'Receipt' | 'CloseReceipt' | 'Settlement';
 
 /**
  * Operations a terminal can be asked to run.
@@ -7,8 +7,6 @@ type TypeValue = 'Sale' | 'Void' | 'Refund' | 'Inquiry' | 'Receipt' | 'CloseRece
  * driven from these flags rather than repeating the rules. What the terminal
  * will accept (whether the original exists, whether it is still voidable) is
  * answered by the terminal.
- *
- * Manual settlement is not offered: it waits on the POS-599 contract.
  */
 export class EcrTransactionType {
   /** An ordinary purchase. */
@@ -23,17 +21,25 @@ export class EcrTransactionType {
   /** Asks what became of an earlier transaction. Reads only, safe to repeat. */
   static readonly Inquiry = new EcrTransactionType('Inquiry');
 
-  /** Asks for an earlier transaction's e-receipt URL. Wi-Fi only. */
+  /** Asks for an earlier transaction's e-receipt URL. Wi-Fi and USB cable only. */
   static readonly Receipt = new EcrTransactionType('Receipt');
 
   /** Asks the terminal to put its receipt away and return to idle. */
   static readonly CloseReceipt = new EcrTransactionType('CloseReceipt');
 
+  /**
+   * Closes the terminal's current batch and prints the settlement receipt.
+   * Run it with {@link EcrTerminal.settlement} or {@link EcrOpenedSession.settlement}.
+   * Not a menu choice: the till confirms with the cashier first, because the
+   * terminal starts as soon as the message arrives.
+   */
+  static readonly Settlement = new EcrTransactionType('Settlement');
+
   private constructor(readonly value: TypeValue) {}
 
   static cases(): EcrTransactionType[] {
     const t = EcrTransactionType;
-    return [t.Sale, t.Void, t.Refund, t.Inquiry, t.Receipt, t.CloseReceipt];
+    return [t.Sale, t.Void, t.Refund, t.Inquiry, t.Receipt, t.CloseReceipt, t.Settlement];
   }
 
   /** The type with exactly this value, or null. */
@@ -43,7 +49,7 @@ export class EcrTransactionType {
 
   /**
    * The operations an operator picks from, in the order a till usually
-   * offers them. Receipt and CloseReceipt are absent by design.
+   * offers them. Receipt, close receipt and settlement are absent by design.
    */
   static menuOptions(): EcrTransactionType[] {
     const t = EcrTransactionType;
@@ -59,6 +65,7 @@ export class EcrTransactionType {
       case 'Inquiry': return 'INQUIRY';
       case 'Receipt': return 'RECEIPT';
       case 'CloseReceipt': return 'CLOSE_RECEIPT';
+      case 'Settlement': return 'SETTLEMENT';
     }
   }
 

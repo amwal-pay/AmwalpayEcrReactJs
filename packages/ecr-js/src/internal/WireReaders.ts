@@ -12,23 +12,31 @@ import {
   type EcrReceipt,
   type EcrReceiptClosed,
   type EcrResult,
+  type EcrSettlement,
+  EcrSettlementTotal,
   Failed,
   Found,
   NotFound,
+  NothingToSettle,
+  NotSettled,
   ReceiptClosed,
   ReceiptReady,
   ReceiptUnavailable,
+  Settled,
 } from '../result/results.js';
 import { trim } from './text.js';
 import { ResponseEnvelope } from './ResponseEnvelope.js';
 
 /**
  * Reads an answer, from the terminal or the Hub, into the SDK's result types.
- * The same rules for Wi-Fi and Web Service.
+ * The same rules for Wi-Fi, USB cable and Web Service.
  *
  * @internal
  */
 export class WireReaders {
+  /** The types a settlement reports totals for, in receipt order. */
+  static readonly SETTLEMENT_TOTAL_TYPES = ['SALE', 'REFUND', 'VOID', 'PRE_AUTH', 'CAPTURE'] as const;
+
   /** Reads an answer to a sale, void or refund into one of the three outcomes. */
   static toResult(json: JsonObject, merchantReference: string, minorUnitDigits: number): EcrResult {
     const envelope = EcrWireResponse.parse(json);
@@ -152,6 +160,60 @@ export class WireReaders {
   }
 
   /**
+   * Reads the answer to a settlement.
+   *
+   * `settlementStatus` decides the branch, not the envelope alone: an empty
+   * batch is a success with nothing in it, and a refusal before the
+   * settlement started (busy, not idle, a terminal too old to know it)
+   * carries no status at all.
+   */
+  static toSettlement(json: JsonObject, merchantReference: string, minorUnitDigits: number): EcrSettlement {
+    const envelope = EcrWireResponse.parse(json);
+    const data = envelope.data;
+    const reference = orElse(envelope.merchantReference(), merchantReference);
+    const status = data?.str('settlementStatus') ?? '';
+    const raw = json.toJson();
+
+    if (envelope.success && status === 'NO_TRANSACTIONS') {
+      const message = envelope.displayMessage();
+      return new NothingToSettle(reference, message !== '' ? message : 'There are no transactions to settle', raw);
+    }
+
+    if (!envelope.success || data === null || status !== 'SETTLED') {
+      const reason = envelope.displayMessage();
+      return new NotSettled(
+        reference,
+        envelope.responseCode,
+        status,
+        reason !== '' ? reason : 'The batch was not settled',
+        wholeNumber(data, 'uploadedTransactions'),
+        raw,
+      );
+    }
+
+    const totalsNode = data.obj('totals');
+    const totals: Record<string, EcrSettlementTotal> = {};
+    for (const type of WireReaders.SETTLEMENT_TOTAL_TYPES) {
+      const row = totalsNode?.obj(type) ?? null;
+      totals[type] = row === null
+        ? new EcrSettlementTotal(0, Amount.majorUnits('0', minorUnitDigits))
+        : new EcrSettlementTotal(wholeNumber(row, 'count') ?? 0, Amount.majorUnits(row.str('amount'), minorUnitDigits));
+    }
+
+    return new Settled(
+      reference,
+      data.str('batchId'),
+      data.str('currency'),
+      data.str('startTime'),
+      data.str('endTime'),
+      wholeNumber(data, 'totalTransactions') ?? 0,
+      Amount.majorUnits(data.str('netAmount'), minorUnitDigits),
+      totals,
+      raw,
+    );
+  }
+
+  /**
    * The amount actually settled, in major units: `authorizeAmount` when it is
    * greater than zero, otherwise `amount`, otherwise the envelope's minor units.
    * Voids often carry `authorizeAmount` as zero while `amount` holds the figure.
@@ -189,6 +251,20 @@ function isPositiveDecimal(text: string): boolean {
   const mantissa = (m[2] ?? '') + (m[3] ?? '');
   if (mantissa === '') return false;
   return m[1] !== '-' && trim(mantissa, '0') !== '';
+}
+
+/**
+ * The field as a 32-bit whole number, or null: `int.TryParse` with
+ * `NumberStyles.Integer`, so surrounding white space and a sign are accepted.
+ */
+function wholeNumber(json: JsonObject | null, key: string): number | null {
+  if (json === null) return null;
+  const m = /^[\t\n\v\f\r ]*([+-]?)([0-9]+)[\t\n\v\f\r ]*$/.exec(json.str(key));
+  if (m === null) return null;
+  const digits = m[2]!.replace(/^0+/, '');
+  if (digits.length > 10) return null;
+  const value = Number((m[1] === '-' ? '-' : '') + (digits === '' ? '0' : digits));
+  return value < -2147483648 || value > 2147483647 ? null : value;
 }
 
 function orElse(value: string, fallback: string): string {

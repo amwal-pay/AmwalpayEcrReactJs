@@ -5,7 +5,7 @@ import { AmountEntry } from '../core/AmountEntry.js';
 import { EcrMode } from '../core/EcrMode.js';
 import { ResultPresenter } from '../core/ResultPresenter.js';
 import { isoDay, startOfToday, TransactionFormState } from '../core/TransactionFormState.js';
-import { StateCompleted, StateInquired } from '../core/TransactionState.js';
+import { StateCompleted, StateInquired, StateSettled } from '../core/TransactionState.js';
 
 const DIALOG_KEYS = [
   'headline', 'tone', 'amount', 'message', 'note', 'fields', 'hints', 'rawPayload', 'isUnknownOutcome', 'inquirableReference',
@@ -17,7 +17,8 @@ const DIALOG_KEYS = [
  * the web sample's Dtos.cs and the PHP sample's Views.php, so the page is the same page.
  */
 export class Views {
-  static terminal(t) {
+  /** @param {string} livePort USB cable: the COM port the saved device has right now. */
+  static terminal(t, livePort = '') {
     return {
       serialNumber: t.serialNumber,
       name: t.name,
@@ -27,8 +28,9 @@ export class Views {
       port: t.port,
       terminalId: t.terminalId,
       merchantId: t.merchantId,
+      comPort: t.comPort,
       displayName: t.displayName(),
-      connectionSummary: t.connectionSummary(),
+      connectionSummary: t.connectionSummary(livePort),
       supported: t.mode().isSupportedInExample(),
     };
   }
@@ -47,6 +49,7 @@ export class Views {
       isReady: c.isReady(),
       isSupported: c.isSupported(),
       usesWebService: c.usesWebService(),
+      supportsSettlement: c.mode().isSupportedInExample(),
     };
   }
 
@@ -85,7 +88,8 @@ export class Views {
           url: receipt instanceof ReceiptReady ? receipt.url : null,
           problem,
         },
-        canCloseReceipt: state instanceof StateCompleted,
+        // A finished sale, or a settlement summary the terminal is still showing.
+        canCloseReceipt: state instanceof StateCompleted || state instanceof StateSettled,
       };
       // Same key order as the web sample's DialogView.
       dialog = Object.fromEntries(DIALOG_KEYS.map((key) => [key, full[key]]));
@@ -146,9 +150,11 @@ export class Views {
         label: m.label(),
         ipBased: m.isIpBased(),
         supported: m.isSupportedInExample(),
-        hint: m.isSupportedInExample() ? '' : `Not available in this sample — the JavaScript SDK has no ${m === EcrMode.UsbCable ? 'USB' : 'Bluetooth'} channel.`,
+        hint: m.isSupportedInExample() ? '' : 'Not available in this sample — Bluetooth has no channel.',
         note: m === EcrMode.UsbCable
-          ? 'USB cable ECR cannot be exercised from the JavaScript sample: the JavaScript SDK opens Wi-Fi and Web Service only.'
+          ? 'Plug the terminal in and choose its virtual serial port (MediaTek USB VCOM). '
+            + 'Windows assigns the COM port from the device serial, and that number can change. '
+            + 'The line is 115200 baud, 8 data bits, no parity, 1 stop bit. The signing key is the Wi-Fi key.'
           : m === EcrMode.Bluetooth ? 'Bluetooth ECR cannot be exercised from this sample.' : '',
       })),
       environments: EcrEnvironment.cases().map((e) => e.value),

@@ -1,10 +1,10 @@
 import {
-  AmountInput, ApiError, useCountdown, useTerminalConfig, useTerminals, useTransaction,
+  AmountInput, ApiError, useCountdown, useEcrClient, useTerminalConfig, useTerminals, useTransaction,
   type AmountInputHandle, type MetaView, type TransactionForm,
 } from '@amwalpay/ecr-react';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { ResultDialog } from './ResultDialog';
-import { Text, useAnnounce } from './ui';
+import { Text, useAnnounce, useConfirm } from './ui';
 
 type FormState = Omit<TransactionForm, 'terminalSerial'>;
 
@@ -29,6 +29,8 @@ type ErrorField = (typeof ERROR_FIELDS)[number];
 export const TransactionScreen = forwardRef<ScreenHandle, { meta: MetaView; active: boolean; onFinished(): void }>(
   function TransactionScreen({ meta, active, onFinished }, ref) {
     const announce = useAnnounce();
+    const confirm = useConfirm();
+    const client = useEcrClient();
     const operations = new Map(meta.operations.map((op) => [op.value, op]));
 
     // Switching type resets the choices that no longer apply, so a terminal id or
@@ -51,6 +53,8 @@ export const TransactionScreen = forwardRef<ScreenHandle, { meta: MetaView; acti
     const [selectedSerial, setSelectedSerial] = useState<string | null>(null);
     const [announceConfig, setAnnounceConfig] = useState(false);
     const [cancelling, setCancelling] = useState(false);
+    const [checkingReach, setCheckingReach] = useState(false);
+    const [reachStatus, setReachStatus] = useState('');
 
     const { terminals, refresh: refreshTerminals } = useTerminals();
     const { config, reload: reloadConfig } = useTerminalConfig(selectedSerial, { announce: announceConfig });
@@ -106,6 +110,12 @@ export const TransactionScreen = forwardRef<ScreenHandle, { meta: MetaView; acti
 
     // Only a ready plan may start: the operator sees what is missing before paying.
     const canStart = !starting && !busy && config?.isReady === true;
+    // Wi-Fi, USB cable, and Web Service. The close starts as soon as the request arrives.
+    const canSettle = canStart && config?.supportsSettlement === true;
+    const canCheckReachability = canStart && config?.usesWebService === true && !checkingReach;
+
+    // What was checked was this terminal: a different one has not been.
+    useEffect(() => setReachStatus(''), [selectedSerial]);
 
     // The busy panel takes focus when a run starts.
     const wasBusy = useRef(false);
@@ -128,28 +138,61 @@ export const TransactionScreen = forwardRef<ScreenHandle, { meta: MetaView; acti
       try {
         await transaction.start({ terminalSerial: selectedSerial, ...form });
       } catch (error) {
-        if (!(error instanceof ApiError)) {
-          setMessage(error instanceof Error ? error.message : String(error));
-          return;
+        handleStartError(error);
+      }
+    }
+
+    async function settle() {
+      if (!canSettle || !selectedSerial) return;
+      const yes = await confirm({
+        title: 'Manual settlement',
+        message: 'It closes the current batch and prints the settlement receipt.',
+        action: 'Settle',
+      });
+      if (!yes) return;
+      setMessage('');
+      try {
+        await transaction.settle(selectedSerial);
+      } catch (error) {
+        handleStartError(error);
+      }
+    }
+
+    async function checkReachability() {
+      if (!canCheckReachability || !selectedSerial) return;
+      setCheckingReach(true);
+      setReachStatus('Checking reachability…');
+      try {
+        setReachStatus((await client.reachability(selectedSerial)).message);
+      } catch (error) {
+        setReachStatus(error instanceof ApiError ? error.message : 'Could not check reachability');
+      } finally {
+        setCheckingReach(false);
+      }
+    }
+
+    function handleStartError(error: unknown) {
+      if (!(error instanceof ApiError)) {
+        setMessage(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      if (error.status === 422) {
+        const fields = { ...error.fields } as Partial<Record<ErrorField, string>>;
+        setErrors(fields);
+        setMessage(error.body?.message ?? '');
+        const first = ERROR_FIELDS.find((name) => fields[name]);
+        const count = Object.keys(fields).length;
+        if (first) {
+          setTimeout(() => focusError(first), 0);
+          announce(`${count === 1 ? 'One field needs' : `${count} fields need`} attention. ${fields[first]}`);
+        } else if (error.body?.message) {
+          announce(error.body.message);
         }
-        if (error.status === 422) {
-          const fields = { ...error.fields } as Partial<Record<ErrorField, string>>;
-          setErrors(fields);
-          setMessage(error.body?.message ?? '');
-          const first = ERROR_FIELDS.find((name) => fields[name]);
-          const count = Object.keys(fields).length;
-          if (first) {
-            setTimeout(() => focusError(first), 0);
-            announce(`${count === 1 ? 'One field needs' : `${count} fields need`} attention. ${fields[first]}`);
-          } else if (error.body?.message) {
-            announce(error.body.message);
-          }
-        } else if (error.status === 409 && error.body?.transactionId) {
-          // Already running on this terminal (another tab, or a double click): that one is shown.
-          setMessage(error.message);
-        } else {
-          setMessage(error.status === 0 ? 'The app could not be reached. Nothing was sent to the terminal.' : error.message);
-        }
+      } else if (error.status === 409 && error.body?.transactionId) {
+        // Already running on this terminal (another tab, or a double click): that one is shown.
+        setMessage(error.message);
+      } else {
+        setMessage(error.status === 0 ? 'The app could not be reached. Nothing was sent to the terminal.' : error.message);
       }
     }
 
@@ -376,6 +419,13 @@ export const TransactionScreen = forwardRef<ScreenHandle, { meta: MetaView; acti
             <button id="btn-start" type="submit" className="primary" aria-describedby="config-card" disabled={!canStart}>
               {op.startButtonText}
             </button>
+            <button id="btn-settle" type="button" className="outlined" hidden={config?.supportsSettlement !== true} disabled={!canSettle} onClick={() => void settle()}>
+              Manual settlement
+            </button>
+            <button id="btn-reach" type="button" className="outlined" hidden={config?.usesWebService !== true} disabled={!canCheckReachability} onClick={() => void checkReachability()}>
+              Check reachability
+            </button>
+            <Text id="reach-status" className="caption" role="status" text={config?.usesWebService === true ? reachStatus : ''} />
           </fieldset>
         </form>
 

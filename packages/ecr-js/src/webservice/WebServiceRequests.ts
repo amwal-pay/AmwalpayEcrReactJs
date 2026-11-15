@@ -67,6 +67,21 @@ export class WebServiceRequests {
     }))[1];
   }
 
+  /** Same as {@link transactionStatus}, under the operation's other name. */
+  static inquiry(o: WithCurrency & { stan?: string; originalTransactionDate?: string; originalMerchantReference?: string }): JsonObject {
+    return WebServiceRequests.transactionStatus(o);
+  }
+
+  /** `/Ecr/settle`. The path selects the operation; the body is the shared identity payload (no `messageType`, no amount). */
+  static settle(o: WithCurrency): JsonObject {
+    return WebServiceMessage.buildPlain(WebServiceRequests.parts(o, {}))[1];
+  }
+
+  /** `/Ecr/CheckReachability`. Same body as {@link settle}. */
+  static checkReachability(o: WithCurrency): JsonObject {
+    return WebServiceMessage.buildPlain(WebServiceRequests.parts(o, {}))[1];
+  }
+
   private static parts(o: WithCurrency, extra: Record<string, unknown>) {
     return {
       merchantId: o.merchantId,

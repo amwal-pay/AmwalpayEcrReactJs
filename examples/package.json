@@ -1,7 +1,7 @@
 {
   "name": "amwalpay-ecr-js-example",
   "private": true,
-  "description": "The Amwal ECR web sample (Wi-Fi and Web Service) in Node.js and React, built on the @amwalpay/ecr-js and @amwalpay/ecr-react package artifacts.",
+  "description": "The Amwal ECR web sample (Wi-Fi, USB cable and Web Service) in Node.js and React, built on the @amwalpay/ecr-js and @amwalpay/ecr-react package artifacts.",
   "license": "UNLICENSED",
   "type": "module",
   "engines": {
@@ -22,6 +22,9 @@
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
+  },
+  "optionalDependencies": {
+    "serialport": "^13.0.0"
   },
   "devDependencies": {
     "@types/react": "^18.3.18",

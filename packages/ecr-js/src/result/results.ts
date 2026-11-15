@@ -258,7 +258,7 @@ export class Failed extends EcrResult {
 /**
  * A transaction's e-receipt: {@link ReceiptReady}, {@link ReceiptUnavailable} or
  * {@link ReceiptFailed}. The URL is shown as a QR code, so a till with no printer
- * can still hand one over. Wi-Fi only.
+ * can still hand one over. Wi-Fi and USB cable only.
  */
 export abstract class EcrReceipt {
   constructor(readonly merchantReference: string) {}
@@ -371,6 +371,142 @@ export class CloseReceiptRefused extends EcrReceiptClosed {
 
 /** The exchange failed. Nothing changed; the call can be repeated. */
 export class CloseReceiptFailed extends EcrReceiptClosed {
+  constructor(merchantReference: string, readonly failure: Failure) {
+    super(merchantReference);
+  }
+
+  outcome(): 'failed' {
+    return 'failed';
+  }
+
+  toJSON(): Record<string, unknown> {
+    return { outcome: 'failed', merchantReference: this.merchantReference, failure: this.failure.toJSON() };
+  }
+}
+
+// ── Settlement ──────────────────────────────────────────────────────
+
+/** One row of a settlement total: how many, and their amount in major units. */
+export class EcrSettlementTotal {
+  constructor(
+    readonly count: number,
+    readonly amount: string,
+  ) {}
+
+  toJSON(): { count: number; amount: string } {
+    return { count: this.count, amount: this.amount };
+  }
+}
+
+/**
+ * What a settlement came back as: {@link Settled}, {@link NothingToSettle},
+ * {@link NotSettled} or {@link SettlementFailed}. The till already confirmed
+ * with the cashier; this is only the terminal's answer.
+ */
+export abstract class EcrSettlement {
+  /** @param merchantReference The reference the settlement was sent with, or the answer's own. */
+  constructor(readonly merchantReference: string) {}
+
+  /** `settled`, `nothing_to_settle`, `not_settled` or `failed`. */
+  abstract outcome(): 'settled' | 'nothing_to_settle' | 'not_settled' | 'failed';
+
+  abstract toJSON(): Record<string, unknown>;
+}
+
+/**
+ * The batch closed. Amounts are major units. `totals` always has `SALE`,
+ * `REFUND`, `VOID`, `PRE_AUTH` and `CAPTURE`, in that order, with a zero row
+ * where the terminal omitted one. (`EcrSettlement.Settled` in the Windows SDK.)
+ */
+export class Settled extends EcrSettlement {
+  /** @param totals Keyed by transaction type. */
+  constructor(
+    merchantReference: string,
+    readonly batchId: string,
+    readonly currency: string,
+    readonly startTime: string,
+    readonly endTime: string,
+    readonly totalTransactions: number,
+    readonly netAmount: string,
+    readonly totals: Readonly<Record<string, EcrSettlementTotal>>,
+    readonly raw: string,
+  ) {
+    super(merchantReference);
+  }
+
+  outcome(): 'settled' {
+    return 'settled';
+  }
+
+  toJSON(): Record<string, unknown> {
+    return {
+      outcome: 'settled',
+      merchantReference: this.merchantReference,
+      batchId: this.batchId,
+      currency: this.currency,
+      startTime: this.startTime,
+      endTime: this.endTime,
+      totalTransactions: this.totalTransactions,
+      netAmount: this.netAmount,
+      totals: Object.fromEntries(Object.entries(this.totals).map(([type, total]) => [type, total.toJSON()])),
+    };
+  }
+}
+
+/** The terminal is idle and the batch had nothing in it. (`EcrSettlement.NothingToSettle` in the Windows SDK.) */
+export class NothingToSettle extends EcrSettlement {
+  constructor(merchantReference: string, readonly message: string, readonly raw: string) {
+    super(merchantReference);
+  }
+
+  outcome(): 'nothing_to_settle' {
+    return 'nothing_to_settle';
+  }
+
+  toJSON(): Record<string, unknown> {
+    return { outcome: 'nothing_to_settle', merchantReference: this.merchantReference, message: this.message };
+  }
+}
+
+/**
+ * The batch is still open: the counts did not match, the session had expired,
+ * the terminal was busy, or this transport cannot settle. `status` is the
+ * terminal's `settlementStatus`, empty when it refused before the settlement
+ * started. (`EcrSettlement.NotSettled` in the Windows SDK.)
+ */
+export class NotSettled extends EcrSettlement {
+  constructor(
+    merchantReference: string,
+    readonly responseCode: string,
+    readonly status: string,
+    readonly reason: string,
+    readonly uploadedTransactions: number | null,
+    readonly raw: string,
+  ) {
+    super(merchantReference);
+  }
+
+  outcome(): 'not_settled' {
+    return 'not_settled';
+  }
+
+  toJSON(): Record<string, unknown> {
+    return {
+      outcome: 'not_settled',
+      merchantReference: this.merchantReference,
+      responseCode: this.responseCode,
+      status: this.status,
+      reason: this.reason,
+      uploadedTransactions: this.uploadedTransactions,
+    };
+  }
+}
+
+/**
+ * The exchange failed. The batch may or may not have closed; repeating the
+ * call is safe. (`EcrSettlement.Failed` in the Windows SDK.)
+ */
+export class SettlementFailed extends EcrSettlement {
   constructor(merchantReference: string, readonly failure: Failure) {
     super(merchantReference);
   }

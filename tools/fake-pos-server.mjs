@@ -86,6 +86,7 @@ class FakeTerminal {
   byReference = new Map();
   seenNonces = new Set();
   nextStan = 24;
+  batch = 6;
 
   constructor(signingKey, o) {
     this.key = signingKey;
@@ -171,6 +172,8 @@ class FakeTerminal {
       response = this.noCloseReceipt
         ? envelope(false, '96', 'Unsupported', null, ['CLOSE_RECEIPT not supported'])
         : envelope(true, '00', 'OK', { merchantReference: request.merchantReference ?? '' });
+    } else if (type === 'SETTLEMENT') {
+      response = this.settlement(request);
     } else {
       response = this.busy && type === 'SALE'
         ? envelope(false, 'BUSY', 'Terminal is busy with another transaction', null, ['Terminal busy'])
@@ -247,6 +250,45 @@ class FakeTerminal {
       cardMask: '483312******1234',
       terminalSerial: String(request.terminalSerial ?? ''),
       transactionType: name,
+    });
+  }
+
+  /**
+   * Closes the batch: what was taken since the last close, then nothing the next
+   * time, which is what makes a settlement safe to repeat after a lost answer.
+   */
+  settlement(request) {
+    const reference = String(request.merchantReference ?? '');
+    const totals = {};
+    let count = 0;
+    let net = 0;
+    for (const transaction of this.byReference.values()) {
+      if (transaction.settled) continue;
+      transaction.settled = true;
+      const type = transaction.type.toUpperCase();
+      const minor = Math.round(Number(transaction.authorized) * 1000);
+      totals[type] ??= { count: 0, amount: 0 };
+      totals[type].count++;
+      totals[type].amount += minor;
+      count++;
+      net += type === 'SALE' ? minor : -minor;
+    }
+    if (count === 0) {
+      return envelope(true, '00', 'No transactions to settle', { merchantReference: reference, settlementStatus: 'NO_TRANSACTIONS' });
+    }
+    const pad = (value, width) => String(value).padStart(width, '0');
+    const now = localIsoSeconds().replace(/[^0-9]/g, '');
+    this.batch++;
+    return envelope(true, '00', 'Settlement successful', {
+      merchantReference: reference,
+      settlementStatus: 'SETTLED',
+      batchId: pad(this.batch, 8),
+      currency: 'OMR',
+      startTime: now,
+      endTime: now,
+      totalTransactions: count,
+      netAmount: pad(Math.max(0, net), 12),
+      totals: Object.fromEntries(Object.entries(totals).map(([type, row]) => [type, { count: row.count, amount: pad(row.amount, 12) }])),
     });
   }
 

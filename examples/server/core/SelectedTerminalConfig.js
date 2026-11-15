@@ -1,4 +1,4 @@
-import { EcrConfig, EcrSessions, LanLink, WebServiceLink } from '@amwalpay/ecr-js';
+import { EcrConfig, EcrSessions, LanLink, SerialPorts, UsbCableLink, WebServiceLink } from '@amwalpay/ecr-js';
 import { EcrMode } from './EcrMode.js';
 
 /**
@@ -15,9 +15,15 @@ export class SelectedTerminalConfig {
     this.#issues = issues;
   }
 
-  static resolve(terminal, environment, secureHashKey, stateDirectory = null) {
+  static async resolve(terminal, environment, secureHashKey, stateDirectory = null) {
     const issues = [];
     if (!terminal.mode().isSupportedInExample()) issues.push(`${terminal.mode().label()} is not supported in this sample`);
+    let cablePort = '';
+    if (terminal.mode().isUsbCable()) {
+      cablePort = (await SerialPorts.portFor(terminal.comPort)).port;
+      if (terminal.comPort.trim() === '') issues.push('Choose the USB device this cable uses');
+      else if (cablePort === '') issues.push(`Plug in device ${terminal.comPort.trim()}. Windows assigns its COM port from that serial, and the number can change.`);
+    }
     const trimmed = String(secureHashKey).trim();
     const config = new EcrConfig({
       secureHashKey: EcrConfig.isValidSecureHashKey(trimmed) ? trimmed : '',
@@ -27,10 +33,7 @@ export class SelectedTerminalConfig {
       port: portOrDefault(terminal.port),
       stateDirectory,
     });
-    const link = terminal.mode() === EcrMode.WebService
-      ? new WebServiceLink(terminal.merchantId, terminal.terminalId)
-      : new LanLink(terminal.ipAddress, terminal.mode() === EcrMode.Wifi ? portOrDefault(terminal.port) : EcrConfig.DEFAULT_PORT);
-    const plan = EcrSessions.plan(link, config, trimmed);
+    const plan = EcrSessions.plan(toLink(terminal, cablePort), config, trimmed);
     return new SelectedTerminalConfig(terminal, plan, [...plan.issues(), ...issues]);
   }
 
@@ -80,8 +83,18 @@ export class SelectedTerminalConfig {
 
   /** "TCP Wi-Fi" / "HTTPS Web Service...", as the config card shows it. */
   transportLabel() {
-    if (!this.isSupported()) return this.mode().label();
-    return this.usesWebService() ? 'HTTPS Web Service (JSON HMAC)' : 'TCP Wi-Fi (sorted key=value HMAC)';
+    if (this.usesWebService()) return 'HTTPS Web Service (JSON HMAC)';
+    if (this.usesLan() && this.isSupported()) return 'TCP Wi-Fi (sorted key=value HMAC)';
+    return this.mode().label();
+  }
+}
+
+function toLink(terminal, cablePort) {
+  switch (terminal.mode()) {
+    case EcrMode.WebService: return new WebServiceLink(terminal.merchantId, terminal.terminalId);
+    case EcrMode.UsbCable: return new UsbCableLink(cablePort);
+    case EcrMode.Wifi: return new LanLink(terminal.ipAddress, portOrDefault(terminal.port));
+    default: return new LanLink(terminal.ipAddress, EcrConfig.DEFAULT_PORT);
   }
 }
 

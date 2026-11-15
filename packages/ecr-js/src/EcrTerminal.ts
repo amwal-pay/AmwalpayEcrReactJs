@@ -22,9 +22,11 @@ import {
   type EcrReceipt,
   type EcrReceiptClosed,
   type EcrResult,
+  type EcrSettlement,
   Failed,
   InquiryFailed,
   ReceiptFailed,
+  SettlementFailed,
 } from './result/results.js';
 import { FinancialGuard } from './safety/FinancialGuard.js';
 
@@ -54,7 +56,9 @@ export interface RunOptions {
 }
 
 /**
- * A POS terminal reachable over Wi-Fi/LAN.
+ * A POS terminal reachable over Wi-Fi, or down a USB cable through a
+ * {@link SerialEcrChannel} or {@link UsbAccessoryEcrChannel}: the same signing,
+ * messages and answers either way.
  *
  * One instance addresses one terminal and holds no connection between calls,
  * so it is cheap to keep and safe to reuse.
@@ -94,7 +98,9 @@ export class EcrTerminal {
 
   /** Identifies this physical terminal to the guard's lock and journal. */
   terminalKey(): string {
-    return `wifi|${this.channel.host().toLowerCase()}|${this.channel.port()}`;
+    // A cable has no socket: its channel reports the COM port and port 0.
+    const kind = this.channel.port() === 0 ? 'cable' : 'wifi';
+    return `${kind}|${this.channel.host().toLowerCase()}|${this.channel.port()}`;
   }
 
   guard(): FinancialGuard {
@@ -280,6 +286,24 @@ export class EcrTerminal {
           : this.lost(message.merchantReference, answer);
       },
     );
+  }
+
+  /**
+   * Closes the current batch. The terminal starts as soon as this arrives:
+   * the till confirms with the cashier before calling. Uses the full response
+   * timeout, because a close can wait on pending reversals. Safe to repeat
+   * when the answer is lost: a batch that closed answers
+   * {@link NothingToSettle} the next time, and one that did not settles on the
+   * retry. Never guarded, and never followed by an automatic inquiry.
+   *
+   * @param merchantReference The till's own reference for the request. Blank: generated.
+   */
+  async settlement(merchantReference = ''): Promise<EcrSettlement> {
+    const message = this.build(EcrTransactionType.Settlement, { merchantReference });
+    const answer = await this.exchange(message);
+    return answer instanceof JsonObject
+      ? WireReaders.toSettlement(answer, message.merchantReference, this.ecrConfig.minorUnitDigits)
+      : new SettlementFailed(message.merchantReference, answer);
   }
 
   /** `45s`, `2m`, `1m 30s`. */

@@ -22,6 +22,12 @@ function as<T>(value: unknown, type: abstract new (...args: never[]) => T): T {
 }
 
 describe('EcrConfig', () => {
+  it('trims a key pasted with a non-breaking space as .NET trims', () => {
+    const plan = EcrSessions.plan(new LanLink('192.168.1.50'), new EcrConfig(), ' ' + 'a'.repeat(32) + ' ');
+
+    expect(plan.isReady()).toBe(true);
+  });
+
   it('defaults to an Omani deployment on the standard port', () => {
     const config = new EcrConfig();
     expect(config.ecrId).toBe('ECR01');

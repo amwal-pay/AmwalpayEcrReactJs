@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Amount } from '../../src/Amount.js';
 import { EcrConfig } from '../../src/EcrConfig.js';
 import { EcrSdk } from '../../src/EcrSdk.js';
+import { EcrTerminal } from '../../src/EcrTerminal.js';
 import { EcrTransactionType } from '../../src/EcrTransactionType.js';
 import { OverflowException } from '../../src/exception/errors.js';
 import { InvalidRequestException } from '../../src/exception/InvalidRequestException.js';
@@ -35,6 +36,26 @@ describe('Amount', () => {
     ['999999999.999', 3, '999999999999'],
   ])('sends %j with %i digits as %s', (amount, digits, wire) => {
     expect(Amount.of(amount).toWire(digits)).toBe(wire);
+  });
+
+  it('does not read a trailing newline as a number, and rounds durations to even', () => {
+    expect(Amount.majorUnits('123\n', 3)).toBe('123\n');
+    expect(EcrTerminal.formatDuration(2.5)).toBe('2s');
+    expect(EcrTerminal.formatDuration(90.5)).toBe('1m 30s');
+  });
+
+  it.each<[number, string]>([
+    [0.5, '0s'],
+    [1.5, '2s'],
+    [2.5, '2s'],
+    [3.5, '4s'],
+    [59.5, '1m'],
+    [60.5, '1m'],
+    [91.5, '1m 32s'],
+    [2.4, '2s'],
+    [2.6, '3s'],
+  ])('rounds a duration of %d half to even as %s', (seconds, text) => {
+    expect(EcrTerminal.formatDuration(seconds)).toBe(text);
   });
 
   it('reads whole numbers as major units', () => {

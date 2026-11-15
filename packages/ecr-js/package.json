@@ -1,11 +1,11 @@
 {
   "name": "@amwalpay/ecr-js",
   "version": "1.0.0-rc.1",
-  "description": "Amwal Pay ECR SDK for Node.js: drive an Amwal POS terminal over Wi-Fi/LAN or the Amwal ECR Web Service (sale, void, refund, inquiry, e-receipt, close receipt) with the same safety rules as the Windows/.NET and PHP SDKs.",
+  "description": "Amwal Pay ECR SDK for Node.js: drive an Amwal POS terminal over Wi-Fi, USB cable or the Amwal ECR Web Service (sale, void, refund, inquiry, e-receipt, close receipt, settlement) with the same safety rules as the Windows/.NET and PHP SDKs.",
   "license": "UNLICENSED",
   "author": "Amwal Pay (https://www.amwal-pay.com)",
   "homepage": "https://github.com/amwal-pay/AmwalpayEcrJs",
-  "keywords": ["amwal", "amwalpay", "ecr", "pos", "payments", "terminal", "oman"],
+  "keywords": ["amwal", "amwalpay", "ecr", "pos", "payments", "terminal", "settlement", "usb", "oman"],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -19,6 +19,14 @@
   "files": ["dist", "docs", "README.md", "CHANGELOG.md", "SECURITY.md"],
   "engines": {
     "node": ">=18.18"
+  },
+  "peerDependencies": {
+    "serialport": ">=12 <14",
+    "usb": "^2.11.0"
+  },
+  "peerDependenciesMeta": {
+    "serialport": { "optional": true },
+    "usb": { "optional": true }
   },
   "sideEffects": false,
   "scripts": {

@@ -7,12 +7,14 @@ export class WebServiceOperation {
   static readonly Refund = new WebServiceOperation('/Ecr/Refund', 'Refund');
   static readonly TransactionStatus = new WebServiceOperation('/Ecr/Inquiry', 'Transaction status');
   static readonly CloseReceipt = new WebServiceOperation('/Ecr/closeReceipt', 'Close receipt');
+  static readonly Settle = new WebServiceOperation('/Ecr/settle', 'Settlement');
+  static readonly CheckReachability = new WebServiceOperation('/Ecr/CheckReachability', 'Check reachability');
 
   private constructor(readonly value: string, private readonly labelText: string) {}
 
   static cases(): WebServiceOperation[] {
     const o = WebServiceOperation;
-    return [o.Sale, o.Void, o.Refund, o.TransactionStatus, o.CloseReceipt];
+    return [o.Sale, o.Void, o.Refund, o.TransactionStatus, o.CloseReceipt, o.Settle, o.CheckReachability];
   }
 
   path(): string {
@@ -31,6 +33,7 @@ export class WebServiceOperation {
       case EcrTransactionType.Refund: return WebServiceOperation.Refund;
       case EcrTransactionType.Inquiry: return WebServiceOperation.TransactionStatus;
       case EcrTransactionType.CloseReceipt: return WebServiceOperation.CloseReceipt;
+      case EcrTransactionType.Settlement: return WebServiceOperation.Settle;
       default: return null;
     }
   }

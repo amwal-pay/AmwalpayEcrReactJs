@@ -3,7 +3,8 @@
  * 1 USB cable, 2 Wi-Fi, 3 Bluetooth, 4 Web Service.
  *
  * All four stay registrable so a terminal list matches the Android and Windows
- * samples; the JavaScript SDK opens Wi-Fi and Web Service only.
+ * samples. Like the Windows sample, this one runs Wi-Fi, USB cable and Web Service.
+ * Bluetooth is not a link the SDK can open.
  */
 export class EcrMode {
   static UsbCable = new EcrMode(1);
@@ -36,9 +37,13 @@ export class EcrMode {
     return this === EcrMode.Wifi;
   }
 
+  isUsbCable() {
+    return this === EcrMode.UsbCable;
+  }
+
   /** Whether this sample can run transactions over the mode. */
   isSupportedInExample() {
-    return this === EcrMode.Wifi || this === EcrMode.WebService;
+    return this === EcrMode.Wifi || this === EcrMode.WebService || this === EcrMode.UsbCable;
   }
 
   static fromValue(value) {

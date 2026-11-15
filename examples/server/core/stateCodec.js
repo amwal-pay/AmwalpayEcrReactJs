@@ -1,11 +1,11 @@
 import {
-  Approved, Busy, ConnectionLost, Declined, EcrTransaction, EcrTransactionType, Failed, Found, InquiryFailed, Invalid,
-  Malformed, NextStep, NotFound, ReceiptFailed, ReceiptReady, ReceiptUnavailable, Timeout, Unauthenticated, Unreachable,
-  Unresolved,
+  Approved, Busy, ConnectionLost, Declined, EcrSettlementTotal, EcrTransaction, EcrTransactionType, Failed, Found, InquiryFailed, Invalid,
+  Malformed, NextStep, NothingToSettle, NotFound, NotSettled, ReceiptFailed, ReceiptReady, ReceiptUnavailable, Settled, Timeout,
+  Unauthenticated, Unreachable, Unresolved,
 } from '@amwalpay/ecr-js';
 import { TransactionRequest } from './TransactionRequest.js';
 import {
-  StateChecking, StateCompleted, StateFailed, StateIdle, StateInProgress, StateInquired,
+  StateChecking, StateCompleted, StateFailed, StateIdle, StateInProgress, StateInquired, StateSettled,
 } from './TransactionState.js';
 
 /**
@@ -37,6 +37,7 @@ export function encodeState(state) {
   if (state instanceof StateFailed) {
     return { name: 'failed', message: state.message, inquirableReference: state.inquirableReference, note: state.note };
   }
+  if (state instanceof StateSettled) return { name: 'settled', settlement: encodeSettlement(state.settlement) };
   throw new Error('Unknown state');
 }
 
@@ -54,6 +55,7 @@ export function decodeState(data) {
       });
     case 'failed':
       return new StateFailed(text(data.message), nullableText(data.inquirableReference), nullableText(data.note));
+    case 'settled': return new StateSettled(decodeSettlement(data.settlement));
     default:
       throw new Error('Unknown state in a stored run');
   }
@@ -146,6 +148,41 @@ function decodeReceipt(data) {
     case 'unavailable': return new ReceiptUnavailable(text(data.merchantReference), text(data.reason), text(data.raw));
     case 'failed': return new ReceiptFailed(text(data.merchantReference), decodeFailure(data.failure));
     default: throw new Error('Unknown receipt in a stored run');
+  }
+}
+
+function encodeSettlement(settlement) {
+  if (settlement instanceof Settled) {
+    return {
+      kind: 'settled', merchantReference: settlement.merchantReference, batchId: settlement.batchId, currency: settlement.currency,
+      startTime: settlement.startTime, endTime: settlement.endTime, totalTransactions: settlement.totalTransactions,
+      netAmount: settlement.netAmount, totals: settlement.toJSON().totals, raw: settlement.raw,
+    };
+  }
+  if (settlement instanceof NothingToSettle) {
+    return { kind: 'nothing_to_settle', merchantReference: settlement.merchantReference, message: settlement.message, raw: settlement.raw };
+  }
+  if (settlement instanceof NotSettled) {
+    return {
+      kind: 'not_settled', merchantReference: settlement.merchantReference, responseCode: settlement.responseCode, status: settlement.status,
+      reason: settlement.reason, uploadedTransactions: settlement.uploadedTransactions, raw: settlement.raw,
+    };
+  }
+  throw new Error('Unknown settlement');
+}
+
+function decodeSettlement(data) {
+  switch (data?.kind) {
+    case 'settled': {
+      const totals = Object.fromEntries(Object.entries(data.totals ?? {}).map(([key, row]) => [key, new EcrSettlementTotal(Number(row?.count) || 0, text(row?.amount))]));
+      return new Settled(text(data.merchantReference), text(data.batchId), text(data.currency), text(data.startTime), text(data.endTime),
+        Number(data.totalTransactions) || 0, text(data.netAmount), totals, text(data.raw));
+    }
+    case 'nothing_to_settle': return new NothingToSettle(text(data.merchantReference), text(data.message), text(data.raw));
+    case 'not_settled':
+      return new NotSettled(text(data.merchantReference), text(data.responseCode), text(data.status), text(data.reason),
+        typeof data.uploadedTransactions === 'number' ? data.uploadedTransactions : null, text(data.raw));
+    default: throw new Error('Unknown settlement in a stored run');
   }
 }
 

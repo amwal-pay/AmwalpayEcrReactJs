@@ -4,8 +4,10 @@ import { EcrEnvironment } from '../../src/EcrEnvironment.js';
 import { EcrTransactionType } from '../../src/EcrTransactionType.js';
 import { EcrWebServiceTerminal } from '../../src/EcrWebServiceTerminal.js';
 import { EcrWireResponse } from '../../src/EcrWireResponse.js';
+import { InvalidRequestException } from '../../src/exception/InvalidRequestException.js';
 import { ConnectionLost, Malformed, Timeout } from '../../src/failure/Failure.js';
 import { formatTimestamp } from '../../src/internal/EcrMessage.js';
+import { Json } from '../../src/json/Json.js';
 import { EcrLogger } from '../../src/log/EcrLogger.js';
 import { NextStep } from '../../src/result/NextStep.js';
 import { Approved, CloseReceiptFailed, Declined, Failed, Found, InquiryFailed, NotFound, ReceiptClosed } from '../../src/result/results.js';
@@ -94,9 +96,25 @@ describe('the HTTP layer', () => {
     expect(post.body).toBe(body.toJson());
     expect(post.headers['Content-Type']).toBe('application/json; charset=utf-8');
     expect(post.headers['Accept']).toBe('application/json');
-    expect(post.connect).toBe(10);
+    expect(post.connect).toBe(160);
     expect(post.total, 'the client deadline is connect + answer').toBe(160);
     expect(post.body.startsWith('{'), 'no byte order mark').toBe(true);
+  });
+
+  it('covers connect and answer with one deadline', async () => {
+    const http = FakeHttpTransport.reply(200, '{"success":true,"responseCode":"00"}');
+    const config = TestKeys.webService(stateDir(), { connectTimeout: 10, responseTimeout: 130 });
+
+    await new WebServiceApi(config, EcrLogger.none(), http).postJson(WebServiceOperation.Sale, smallSale());
+
+    expect(http.posts[0]!.connect, 'a slow TLS handshake must not fail at 10 s and report 2m 20s').toBe(140);
+    expect(http.posts[0]!.total).toBe(140);
+  });
+
+  it('reads inquiry as another name for transaction status', () => {
+    const parts = { merchantId: 1, terminalId: 2, terminalSerial: 'S', stan: '000024', originalTransactionDate: '20261102', merchantReference: 'R', transactionDateTime: '2026-11-02T10:00:00' };
+
+    expect(Json.write(WebServiceRequests.inquiry(parts))).toBe(Json.write(WebServiceRequests.transactionStatus(parts)));
   });
 
   it('reads an HTTP error carrying an envelope as that envelope', async () => {
@@ -120,12 +138,12 @@ describe('the HTTP layer', () => {
     expect(answer.str('nextStep')).toBe(WebServiceApi.UNKNOWN_OUTCOME_STEP);
   });
 
-  it('refuses an answer body that is not UTF-8 as not valid JSON', async () => {
+  it('reads an invalid byte in an answer body as U+FFFD, not a lost answer', async () => {
     const invalid = Buffer.from([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xc3, 0x28, 0x22, 0x7d]); // {"a":"\xC3("}
     const api = new WebServiceApi(TestKeys.webService(stateDir()), EcrLogger.none(), new FakeHttpTransport(() => new HttpResponse(200, invalid)));
     const answer = await api.postJson(WebServiceOperation.Sale, smallSale());
-    expect(answer.str('message')).toContain('not valid JSON');
-    expect(answer.str('nextStep')).toBe(WebServiceApi.UNKNOWN_OUTCOME_STEP);
+    expect(answer.str('a')).toBe('�(');
+    expect(answer.has('nextStep')).toBe(false);
   });
 });
 
@@ -136,6 +154,20 @@ describe('sale, void, refund outcomes', () => {
     expect(result.nextStep()).toBe(NextStep.InquireByMerchantReference);
     expect(result.recovered, 'Web Service never inquires by itself').toBeNull();
     expect(result.merchantReference).toBe('ORD-1');
+  });
+
+  const approvedBody = (name: string): Buffer => Buffer.from(
+    `{"success":true,"responseCode":"00","message":"Approved","data":{"merchantReference":"R1","amount":"1.000","authCode":"123456","cardHolderName":"${name}"}}`,
+    'latin1',
+  );
+
+  it.each<[string, Buffer]>([
+    ['an invalid byte', approvedBody('JOS\xC9')],
+    ['a byte order mark', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), approvedBody('JOSE')])],
+  ])('does not lose an approved answer to %s', async (_name, answer) => {
+    const result = await terminal(new FakeHttpTransport(() => new HttpResponse(200, answer))).sale('1.000', 'R1');
+
+    expect(result).toBeInstanceOf(Approved);
   });
 
   it('reads a network timeout as a timeout', async () => {
@@ -245,6 +277,20 @@ describe('decided before anything leaves', () => {
       expect(sale.failure.message).toContain('merchantId and terminalId');
       expect(inquiry.merchantReference).toBe('LOOKUP-1');
     }
+    expect(http.posts).toEqual([]);
+  });
+
+  it('checks the backend IDs before the reference on an inquiry by reference', async () => {
+    const http = FakeHttpTransport.reply(200, '{}');
+    const refused = 'NOT A VALID&REFERENCE';
+
+    const noIds = as(await terminal(http, new EcrConfig({ stateDirectory: stateDir() })).inquireByReference(refused, '', 'LOOKUP-1'), InquiryFailed);
+
+    expect(noIds.failure).toBeInstanceOf(Malformed);
+    expect(noIds.failure.message).toContain('merchantId and terminalId');
+    expect(noIds.merchantReference).toBe('LOOKUP-1');
+    // The same reference with usable IDs is refused, so the IDs answered first above.
+    await expect(terminal(http).inquireByReference(refused)).rejects.toBeInstanceOf(InvalidRequestException);
     expect(http.posts).toEqual([]);
   });
 

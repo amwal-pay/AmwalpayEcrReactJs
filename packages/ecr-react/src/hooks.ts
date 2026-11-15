@@ -205,6 +205,11 @@ export interface UseTransaction {
    * one is already running on the terminal (that run is then adopted).
    */
   start(form: TransactionForm): Promise<TransactionView>;
+  /**
+   * Closes the terminal's current batch, watched like any other run. Confirm with
+   * the cashier first: it starts as soon as the request arrives. Throws {@link ApiError}.
+   */
+  settle(terminalSerial: string): Promise<TransactionView>;
   adopt(view: TransactionView): void;
   cancel(): Promise<void>;
   /** Look an unknown outcome up by its reference, on the same run. Throws {@link ApiError}. */
@@ -329,10 +334,10 @@ export function useTransaction(options: UseTransactionOptions = {}): UseTransact
     return () => window.removeEventListener('beforeunload', handler);
   }, [busy]);
 
-  const start = useCallback(async (form: TransactionForm) => {
+  const launch = useCallback(async (begin: () => Promise<TransactionView>) => {
     setStarting(true);
     try {
-      const view = await client.start(form);
+      const view = await begin();
       adopt(view);
       return view;
     } catch (error) {
@@ -346,6 +351,9 @@ export function useTransaction(options: UseTransactionOptions = {}): UseTransact
     }
   }, [client, adopt]);
 
+  const start = useCallback((form: TransactionForm) => launch(() => client.start(form)), [client, launch]);
+  const settle = useCallback((terminalSerial: string) => launch(() => client.settle(terminalSerial)), [client, launch]);
+
   const withRun = <T,>(work: (id: string) => Promise<T>) => {
     const id = runRef.current?.id;
     if (!id) return Promise.reject(new Error('No transaction'));
@@ -357,6 +365,7 @@ export function useTransaction(options: UseTransactionOptions = {}): UseTransact
     linkLost,
     starting,
     start,
+    settle,
     adopt,
     cancel: useCallback(() => withRun(async (id) => adopt(await client.cancel(id))), [client, adopt]),
     inquire: useCallback(() => withRun(async (id) => adopt(await client.inquire(id))), [client, adopt]),

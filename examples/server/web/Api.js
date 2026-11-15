@@ -1,10 +1,11 @@
 import QRCode from 'qrcode';
-import { EcrConfig, EcrEnvironment, EcrTransactionType } from '@amwalpay/ecr-js';
+import { EcrConfig, EcrEnvironment, EcrTransactionType, SerialPorts } from '@amwalpay/ecr-js';
 import { AmountEntry } from '../core/AmountEntry.js';
 import { EcrMode } from '../core/EcrMode.js';
 import { LogBuffer } from '../core/LogBuffer.js';
 import { TerminalValidator } from '../core/TerminalValidator.js';
 import { startOfToday, TransactionFormState } from '../core/TransactionFormState.js';
+import { TransactionRequest } from '../core/TransactionRequest.js';
 import { Response } from './Response.js';
 import { Views } from './Views.js';
 
@@ -34,6 +35,8 @@ export class Api {
 
     if (method === 'GET' && is('meta')) return Response.json(200, Views.meta());
 
+    if (method === 'GET' && is('serial-ports')) return this.#serialPorts(query);
+
     if (method === 'GET' && is('terminals')) return this.#terminals();
     if (method === 'POST' && is('terminals')) return this.#saveTerminal(body, null);
     if (method === 'PUT' && is('terminals', null)) {
@@ -51,6 +54,8 @@ export class Api {
       return Response.json(200, { transactions: app.registry.pending().map((run) => Views.transaction(run)) });
     }
     if (method === 'POST' && is('transactions')) return this.#start(body);
+    if (method === 'POST' && is('transactions', 'settlement')) return this.#settle(body);
+    if (method === 'POST' && is('transactions', 'reachability')) return this.#reachability(body);
     if (method === 'GET' && is('transactions', null)) return this.#find(a);
     if (method === 'POST' && is('transactions', null, 'cancel')) return this.#cancel(a);
     if (method === 'POST' && is('transactions', null, 'inquire')) return this.#inquire(a);
@@ -74,14 +79,22 @@ export class Api {
 
   // ── Terminals ────────────────────────────────────────────────────
 
-  #terminals() {
-    return Response.json(200, {
-      terminals: this.#app.terminals.getAll().map((t) => Views.terminal(t)),
-      notice: this.#app.terminals.loadWarning,
-    });
+  /** What is plugged in now, for the USB device picker. */
+  async #serialPorts(query) {
+    const connected = await SerialPorts.listFor(query.get('saved') ?? '', query.get('serial') ?? '');
+    return Response.json(200, { ports: connected.ports.map((port) => port.toJSON()), selected: connected.selected });
   }
 
-  #saveTerminal(form, originalSerial) {
+  async #terminals() {
+    const terminals = this.#app.terminals.getAll();
+    // Asked once: the list is read from the machine.
+    const ports = terminals.some((t) => t.mode().isUsbCable() && t.comPort !== '') ? await SerialPorts.list() : [];
+    const views = [];
+    for (const t of terminals) views.push(await terminalView(t, ports));
+    return Response.json(200, { terminals: views, notice: this.#app.terminals.loadWarning });
+  }
+
+  async #saveTerminal(form, originalSerial) {
     const value = form.ecrMode;
     const mode = Number.isInteger(value) ? EcrMode.fromValue(value) : null;
     if (mode === null) return fields({ mode: 'Choose an ECR mode' });
@@ -97,13 +110,14 @@ export class Api {
       port: scalar('port'),
       terminalId: scalar('terminalId'),
       merchantId: scalar('merchantId'),
+      comPort: scalar('comPort'),
     };
     const errors = TerminalValidator.validate(input);
     if (Object.keys(errors).length !== 0) return fields(errors);
     const terminal = TerminalValidator.toTerminal(input);
     const failure = this.#app.terminals.save(terminal, originalSerial);
     // A duplicate serial is shown against the serial field, where it can be fixed.
-    return failure !== null ? fields({ serial: failure }) : Response.json(200, Views.terminal(terminal));
+    return failure !== null ? fields({ serial: failure }) : Response.json(200, await terminalView(terminal));
   }
 
   #deleteTerminal(serial) {
@@ -113,10 +127,10 @@ export class Api {
   }
 
   /** announce=true is the "selection changed" log line: only when the operator picks a terminal. */
-  #config(serial, announce) {
+  async #config(serial, announce) {
     const terminal = this.#app.terminals.findBySerial(serial);
     if (terminal === null) return error(404, 'No such terminal');
-    const config = this.#app.engine.resolveConfig(terminal);
+    const config = await this.#app.engine.resolveConfig(terminal);
     if (announce) this.#app.engine.logSelectedConfig(config);
     return Response.json(200, Views.config(config));
   }
@@ -158,7 +172,7 @@ export class Api {
 
   // ── Transactions ──────────────────────────────────────────────────
 
-  #start(body) {
+  async #start(body) {
     const serial = text(body, 'terminalSerial');
     const terminal = serial !== '' ? this.#app.terminals.findBySerial(serial) : null;
     if (terminal === null) {
@@ -166,7 +180,7 @@ export class Api {
     }
     // The Start button is disabled until the plan is ready, so the operator sees
     // what is missing before paying. The server holds the same line.
-    const config = this.#app.engine.resolveConfig(terminal);
+    const config = await this.#app.engine.resolveConfig(terminal);
     if (!config.isReady()) return Response.json(422, { errors: {}, message: config.issues().join('\n') });
     const wanted = text(body, 'type').trim().toLowerCase();
     const type = EcrTransactionType.menuOptions().find((option) => option.value.toLowerCase() === wanted) ?? null;
@@ -196,6 +210,35 @@ export class Api {
     return started[0] === 'busy'
       ? error(409, 'A transaction is already running on this terminal', started[1])
       : Response.json(202, Views.transaction(started[1]));
+  }
+
+  /** Manual settlement: the selected terminal, nothing else. The page confirms first. */
+  async #settle(body) {
+    const serial = text(body, 'terminalSerial');
+    const terminal = serial !== '' ? this.#app.terminals.findBySerial(serial) : null;
+    if (terminal === null) {
+      return fields({ terminal: serial !== '' ? `Terminal ${serial} is no longer registered` : 'Choose a POS terminal' });
+    }
+    const config = await this.#app.engine.resolveConfig(terminal);
+    if (!config.mode().isSupportedInExample()) {
+      return Response.json(422, { errors: {}, message: 'Settlement is not available for this terminal mode' });
+    }
+    if (!config.isReady()) return Response.json(422, { errors: {}, message: config.issues().join('\n') });
+    const started = this.#app.registry.start(
+      new TransactionRequest({ type: EcrTransactionType.Settlement, terminalSerial: terminal.serialNumber }),
+      config.usesWebService(),
+      Math.max(1, Math.trunc(config.ecrConfig().responseTimeout)),
+    );
+    return started[0] === 'busy'
+      ? error(409, 'A transaction is already running on this terminal', started[1])
+      : Response.json(202, Views.transaction(started[1]));
+  }
+
+  /** Web Service only. Does not start a transaction. */
+  async #reachability(body) {
+    const serial = text(body, 'terminalSerial');
+    if (serial === '') return fields({ terminal: 'Choose a POS terminal' });
+    return Response.json(200, await this.#app.engine.checkWebServiceReachability(serial));
   }
 
   #find(id) {
@@ -250,6 +293,11 @@ export class Api {
       return error(400, 'The text is too long for a QR code');
     }
   }
+}
+
+async function terminalView(terminal, ports = null) {
+  const livePort = terminal.mode().isUsbCable() && terminal.comPort !== '' ? (await SerialPorts.portFor(terminal.comPort, ports)).port : '';
+  return Views.terminal(terminal, livePort);
 }
 
 function decodeSegment(segment) {

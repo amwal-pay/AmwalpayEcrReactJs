@@ -2,7 +2,7 @@
 
 This page lists the public API of the npm package `@amwalpay/ecr-js` (ESM, Node.js >= 18.18,
 TypeScript types included). The package connects a merchant's till server to an Amwal POS terminal,
-either over Wi-Fi/LAN or through the Amwal Hub (ECR Web Service). For every export of the package
+over Wi-Fi, down a USB cable, or through the Amwal Hub (ECR Web Service). For every export of the package
 root it gives the TypeScript signature, what it returns and what it throws. Modules under
 `internal/` that the root does not export, and anything marked `@internal`, are not API and can
 change without notice.
@@ -24,14 +24,16 @@ import { EcrSessions, EcrConfig, LanLink, Approved, Declined, Failed } from '@am
 
 - [Sessions](#sessions): `EcrSessions`, `EcrSessionPlan`, `EcrOpenedSession`
 - [Configuration](#configuration): `EcrConfig`, `EcrEnvironment`, `EcrSdk`, `Amount`
-- [Links](#links): `EcrLink`, `LanLink`, `WebServiceLink`
+- [Links](#links): `EcrLink`, `LanLink`, `UsbCableLink`, `WebServiceLink`
 - [Terminals](#terminals): `EcrTerminal`, `EcrWebServiceTerminal`, `EcrReachability`
-- [Results](#results): `EcrResult`, `EcrInquiry`, `EcrReceipt`, `EcrReceiptClosed` families, `EcrTransaction`, `NextStep`
+- [Results](#results): `EcrResult`, `EcrInquiry`, `EcrReceipt`, `EcrReceiptClosed`, `EcrSettlement` families, `EcrTransaction`, `NextStep`
 - [Failures](#failures): `Failure` and its subclasses
 - [Exceptions](#exceptions)
 - [Safety](#safety): `FinancialGuard`, `JournalEntry`, `TransactionJournal`, `FileTransactionJournal`, `TerminalLock`, `FileTerminalLock`
 - [Logging](#logging): `EcrLogger`, `Redactor`
-- [Channel](#channel): `EcrChannel`, `TcpEcrChannel`, `EcrFrames`, `EcrIOException`, `EcrChannelTimeout`
+- [Channel](#channel): `EcrChannel`, `TcpEcrChannel`, `SerialEcrChannel`, `UsbAccessoryEcrChannel`, `EcrFrames`, `EcrIOException`, `EcrChannelTimeout`
+- [USB accessory](#usb-accessory): `UsbAccessoryBus`, `UsbPipe`, `UsbPlug`, `NodeUsbAccessoryBus`
+- [Serial (USB cable)](#serial-usb-cable): `SerialPorts`, `SerialPortChoice`, `ConnectedPorts`, `SerialPortBinding`, `SerialLine`, `SerialLines`, `NodeSerialLine`
 - [Web Service](#web-service): `WebServiceRequests`, `WebServiceSecureHash`, `WebServiceRoutes`, `WebServiceOperation`, `WebServiceApi`, HTTP transport
 - [EcrWireResponse](#ecrwireresponse)
 - [EcrTransactionType](#ecrtransactiontype)
@@ -50,6 +52,7 @@ class EcrSessions {
   static plan(link: EcrLink, config: EcrConfig, rawSecureHashKey?: string | null): EcrSessionPlan;
   static open(terminalSerial: string, plan: EcrSessionPlan, options?: OpenOptions): EcrOpenedSession;
   static lanTerminal(terminalSerial: string, plan: EcrSessionPlan, options?: Omit<OpenOptions, 'httpTransport'>): EcrTerminal;
+  static usbCableTerminal(terminalSerial: string, plan: EcrSessionPlan, channel: EcrChannel, options?: Pick<OpenOptions, 'logger' | 'guard'>): EcrTerminal;
   static webServiceTerminal(terminalSerial: string, plan: EcrSessionPlan, options?: OpenOptions): EcrWebServiceTerminal;
   static newMerchantReference(): string;
 }
@@ -58,14 +61,16 @@ interface OpenOptions {
   logger?: EcrLogger | null;              // default EcrLogger.none()
   httpTransport?: HttpTransport | null;   // Web Service only; default NodeHttpTransport
   guard?: FinancialGuard | null;          // default FinancialGuard.fromConfig(plan.config, logger)
+  usbChannel?: (() => EcrChannel) | null; // required for a USB cable plan, ignored otherwise
 }
 ```
 
 | Method | Returns | Notes |
 |---|---|---|
 | `plan()` | `EcrSessionPlan` | Validates `link` and `config` without opening a connection. Problems come back as the plan's `issues()` instead of exceptions, so a settings screen can show what is missing. `rawSecureHashKey` is the key as the operator typed it: it is trimmed and checked here, and defaults to the config's key. For a `LanLink`, the link's port replaces the config's port. For a `WebServiceLink`, the merchant and terminal IDs are copied into the config. If the response timeout is still the Wi-Fi default, it becomes `EcrConfig.WEB_SERVICE_RESPONSE_TIMEOUT` (130 s). Hosts and IDs are kept as given; an ID is numeric when `long.TryParse` would read it (surrounding white space and a sign are allowed). A missing signing key is reported as an issue. Throws `InvalidArgumentException` only for a link type it does not support. |
-| `open()` | `EcrOpenedSession` | Opens the transport the plan describes. There is one dispatch for Wi-Fi and Web Service, so sale, inquiry and recovery always build the same client. `terminalSerial` is the terminal's serial number as registered. **Throws** `InvalidArgumentException` if the plan has issues. The serial is sent as given. Opening connects to nothing. |
+| `open()` | `EcrOpenedSession` | Opens the transport the plan describes. There is one dispatch for Wi-Fi, USB cable and Web Service, so sale, inquiry and recovery always build the same client. `terminalSerial` is the terminal's serial number as registered. **Throws** `InvalidArgumentException` if the plan has issues, and `LogicException` for a USB cable plan without `usbChannel`. The serial is sent as given. Opening connects to nothing. |
 | `lanTerminal()` | `EcrTerminal` | Builds the Wi-Fi terminal directly. Throws `InvalidArgumentException` if the plan is not for Wi-Fi. |
+| `usbCableTerminal()` | `EcrTerminal` | Builds a terminal on a USB cable channel you supply. Everything above the channel is the same as Wi-Fi. Throws `InvalidArgumentException` if the plan is not for USB cable. |
 | `webServiceTerminal()` | `EcrWebServiceTerminal` | Builds the Web Service terminal directly. Throws `InvalidArgumentException` if the plan is not for Web Service. |
 | `newMerchantReference()` | `string` | A fresh merchant reference in the SDK's own format: 12 uppercase hex characters. Generate it, save it with the order, then send it. |
 
@@ -119,13 +124,13 @@ The plan issues, word for word:
 
 ### `EcrOpenedSession`
 
-One opened transport for a validated plan. Every sale, void, refund, inquiry, e-receipt and close receipt for that terminal goes through it, the same way over Wi-Fi and Web Service. Get one from `EcrSessions.open()`. The constructor is `@internal`.
+One opened transport for a validated plan. Every sale, void, refund, inquiry, e-receipt, close receipt and settlement for that terminal goes through it, the same way over Wi-Fi, USB cable and Web Service. Get one from `EcrSessions.open()`. The constructor is `@internal`.
 
 ```ts
 type Money = string | number | bigint | Amount;
 
 interface OriginalOptions {
-  originalTerminalId?: string;   // the terminal the original was taken on (Wi-Fi only)
+  originalTerminalId?: string;   // the terminal the original was taken on (Wi-Fi and USB cable only)
   merchantReference?: string;    // this request's own reference; blank: generated
 }
 
@@ -135,9 +140,11 @@ class EcrOpenedSession {
   usesWebService(): boolean;
   usesLocalTerminal(): boolean;
   supportsReceipt(): boolean;
+  supportsSettlement(): boolean;
   lanTerminal(): EcrTerminal | null;
   webServiceTerminal(): EcrWebServiceTerminal | null;
   probeReachability(): Promise<EcrReachability | null>;
+  checkReachability(): Promise<EcrReachability | null>;
 
   sale(amount: Money, merchantReference?: string): Promise<EcrResult>;
   void(receiptNumber: string, options?: OriginalOptions): Promise<EcrResult>;
@@ -146,6 +153,7 @@ class EcrOpenedSession {
   inquireByReference(originalReference: string, options?: OriginalOptions & { transactionDate?: string }): Promise<EcrInquiry>;
   receipt(receiptNumber: string, transactionDate: string, options?: { originalTerminalId?: string }): Promise<EcrReceipt>;
   closeReceipt(options?: { merchantReference?: string; originalMerchantReference?: string }): Promise<EcrReceiptClosed>;
+  settlement(merchantReference?: string): Promise<EcrSettlement>;
 
   terminalKey(): string;
   guard(): FinancialGuard;
@@ -158,17 +166,20 @@ class EcrOpenedSession {
 | Method | Resolves to | Notes |
 |---|---|---|
 | `usesWebService()` / `usesLocalTerminal()` | `boolean` | Which transport the session uses. |
-| `supportsReceipt()` | `boolean` | Receipt URLs exist only on Wi-Fi. |
-| `lanTerminal()` | `EcrTerminal \| null` | The Wi-Fi terminal behind the session, or `null` on Web Service. |
-| `webServiceTerminal()` | `EcrWebServiceTerminal \| null` | The Web Service terminal behind the session, or `null` on Wi-Fi. |
-| `probeReachability()` | `EcrReachability \| null` | Checks before a sale whether the Wi-Fi port answers. Always `null` on Web Service, because the Hub has no probe. |
+| `supportsReceipt()` | `boolean` | Receipt URLs exist only on the local protocol (Wi-Fi and USB cable). |
+| `supportsSettlement()` | `boolean` | Always true: Wi-Fi and USB cable send `SETTLEMENT`, Web Service posts `/Ecr/settle`. |
+| `lanTerminal()` | `EcrTerminal \| null` | The Wi-Fi or USB cable terminal behind the session, or `null` on Web Service. |
+| `webServiceTerminal()` | `EcrWebServiceTerminal \| null` | The Web Service terminal behind the session, or `null` on Wi-Fi and USB cable. |
+| `probeReachability()` | `EcrReachability \| null` | Wi-Fi and USB cable probe the link before a sale. Always `null` on Web Service, so a sale is not held for a Hub probe. |
+| `checkReachability()` | `EcrReachability \| null` | Posts `/Ecr/CheckReachability` with `probeTimeout` as the deadline. `null` when the session is not Web Service. A sale does not call this. |
 | `sale()` | `EcrResult` | `amount` is in major units: a string such as `'1.234'`, a number or a `bigint`. `merchantReference` is this attempt's own reference: save it before calling. |
-| `void()` | `EcrResult` | `originalTerminalId` is used on Wi-Fi only; Web Service uses the terminal in the plan. |
-| `refund()` | `EcrResult` | `transactionDate` is the original transaction's day as `yyyyMMdd`. `originalTerminalId` is used on Wi-Fi only. |
-| `inquire()` | `EcrInquiry` | Looks up a transaction by receipt number and date. `originalTerminalId` is used on Wi-Fi only. |
-| `inquireByReference()` | `EcrInquiry` | Reads the attempt you sent as `originalReference`. Use it to get the result of a sale, void or refund that never answered. `originalTerminalId` is used on Wi-Fi only; `merchantReference` is the inquiry's own. |
-| `receipt()` | `EcrReceipt` | Wi-Fi only. On Web Service it resolves to `ReceiptUnavailable` ("Receipt fetch is only supported over Wi‑Fi and USB cable ECR", the Windows SDK's wording). |
+| `void()` | `EcrResult` | `originalTerminalId` is used on Wi-Fi and USB cable only; Web Service uses the terminal in the plan. |
+| `refund()` | `EcrResult` | `transactionDate` is the original transaction's day as `yyyyMMdd`. `originalTerminalId` is used on Wi-Fi and USB cable only. |
+| `inquire()` | `EcrInquiry` | Looks up a transaction by receipt number and date. `originalTerminalId` is used on Wi-Fi and USB cable only. |
+| `inquireByReference()` | `EcrInquiry` | Reads the attempt you sent as `originalReference`. Use it to get the result of a sale, void or refund that never answered. `originalTerminalId` is used on Wi-Fi and USB cable only; `merchantReference` is the inquiry's own. |
+| `receipt()` | `EcrReceipt` | Wi-Fi and USB cable only. On Web Service it resolves to `ReceiptUnavailable` ("Receipt fetch is only supported over Wi‑Fi and USB cable ECR", the Windows SDK's wording). |
 | `closeReceipt()` | `EcrReceiptClosed` | Asks the terminal to put its receipt away and return to idle. Call it from the till's Close receipt action, never automatically. `merchantReference` is this close request's own ID; when blank, one is generated. `originalMerchantReference` is the sale, void or refund being dismissed; Web Service requires it and Wi-Fi ignores it. On Web Service, if only `merchantReference` is given, it is used as the original and the SDK generates the close request's own ID. If neither is given, the result is `CloseReceiptFailed` with a `Malformed` failure. |
+| `settlement()` | `EcrSettlement` | Closes the current batch. Confirm with the cashier before calling: the close starts as soon as the request arrives. `merchantReference` is this request's own ID; when blank, one is generated. |
 | `terminalKey()` | `string` | Identifies this terminal to the guard's lock and journal. |
 | `guard()` | `FinancialGuard` | The guard the terminal uses. |
 | `pendingOutcomes()` | `JournalEntry[]` | Sales, voids and refunds on this terminal whose outcome is still unknown, oldest first. While any are listed, a new money-moving call resolves to `Failed` with `Unresolved`. |
@@ -371,7 +382,7 @@ class Amount {
 
 ## Links
 
-A link says how this till reaches a POS terminal. The app supplies addresses and backend IDs; the SDK handles the protocol, signing and transport. The JavaScript SDK does not support a USB cable connection.
+A link says how this till reaches a POS terminal. The app supplies addresses and backend IDs; the SDK handles the protocol, signing and transport. Bluetooth is not offered.
 
 ```ts
 abstract class EcrLink {}
@@ -382,6 +393,11 @@ class LanLink extends EcrLink {
   readonly port: number;
 }
 
+class UsbCableLink extends EcrLink {
+  constructor(comPort?: string);              // default ''
+  readonly comPort: string;
+}
+
 class WebServiceLink extends EcrLink {
   constructor(merchantId: string, terminalId: string);
   readonly merchantId: string;
@@ -389,8 +405,9 @@ class WebServiceLink extends EcrLink {
 }
 ```
 
-- `EcrLink`: the base type, either `LanLink` (Wi-Fi/LAN) or `WebServiceLink` (the Amwal Hub over HTTPS).
+- `EcrLink`: the base type: `LanLink` (Wi-Fi), `UsbCableLink` (a USB cable, as a serial port) or `WebServiceLink` (the Amwal Hub over HTTPS).
 - `LanLink`: TCP to the IP address and port the terminal shows on its idle screen. The till and the terminal must be on the same network. `host` is a host name or IP address, kept as given; only a blank one is a plan issue. An IPv6 address may be written with or without brackets.
+- `UsbCableLink`: a USB cable straight from this till to the terminal. `comPort` is the virtual serial port the operating system assigned, such as `COM8` or `/dev/ttyACM0`; empty means none is chosen yet. The line is 115200 8N1 and the signing key is the Wi-Fi key. Pass the channel as `usbChannel` to `EcrSessions.open()`.
 - `WebServiceLink`: HTTPS to the Amwal Hub, which relays to the terminal configured for Web Service mode (`ecrMode: 4`). The Hub address comes from `EcrConfig.environment` and is resolved by the SDK. `merchantId` and `terminalId` are the numeric backend IDs as text, e.g. `'10001'` and `'20002'`.
 
 ---
@@ -401,7 +418,7 @@ The two transport clients behind a session. You usually reach them through `EcrO
 
 ### `EcrTerminal`
 
-A POS terminal reachable over Wi-Fi/LAN. One instance addresses one terminal and holds no connection between calls, so it is cheap to keep and safe to reuse.
+A POS terminal reachable over Wi-Fi, or down a USB cable through a `SerialEcrChannel` or `UsbAccessoryEcrChannel`: the same signing, messages and answers either way. One instance addresses one terminal and holds no connection between calls, so it is cheap to keep and safe to reuse.
 
 When the config has a key, every request is signed, and every answer must be signed with the same key and echo the request's nonce. Otherwise the answer is discarded as `Unauthenticated`. Without this check, anything on the network that answers on the terminal's port could claim "approved" for a payment that never happened.
 
@@ -435,6 +452,7 @@ class EcrTerminal {
   inquireByReference(originalReference: string, options?: OriginalOptions & { transactionDate?: string }): Promise<EcrInquiry>;
   receipt(receiptNumber: string, transactionDate: string, options?: OriginalOptions): Promise<EcrReceipt>;
   closeReceipt(merchantReference?: string): Promise<EcrReceiptClosed>;
+  settlement(merchantReference?: string): Promise<EcrSettlement>;
   run(type: EcrTransactionType, options?: RunOptions): Promise<EcrResult>;
 
   static formatDuration(seconds: number): string;
@@ -453,7 +471,7 @@ Constructor:
 
 | Method | Resolves to | Notes |
 |---|---|---|
-| `terminalKey()` | `string` | Identifies this physical terminal to the guard's lock and journal (`wifi\|<host, lower case>\|<port>`). |
+| `terminalKey()` | `string` | Identifies this physical terminal to the guard's lock and journal (`wifi\|<host, lower case>\|<port>`, or `cable\|<port name, lower case>\|0` on a cable). |
 | `isReachable()` | `boolean` | Whether the terminal is listening. It proves the port is open, not that the terminal is idle. |
 | `probeReachability()` | `EcrReachability` | Asks the channel whether the terminal is there, before sending anything. Worth calling before a sale: a wrong address then gets an immediate answer instead of a failure the cardholder has to wait through. |
 | `sale()` | `EcrResult` | Takes a payment; the cardholder presents the card at the terminal. `amount` is in major units: a string, a number or a `bigint`. `merchantReference` is this attempt's own reference: save it before calling. When blank, one is generated. **Rejects** with `InvalidRequestException`, in which case nothing was sent. |
@@ -463,12 +481,13 @@ Constructor:
 | `inquireByReference()` | `EcrInquiry` | Asks what became of the transaction this till sent as `originalReference`. Use it for an outcome you never received: after a timeout or a lost connection there is no receipt number to quote, but you still have the reference you sent the request with. **Never retry instead.** `transactionDate` is optional, because a reference is not scoped to a day; do not fill in "today". **Rejects** with `InvalidRequestException` if `originalReference` is blank or malformed. The answer is passed to the guard, which settles the journal entry where it can. |
 | `receipt()` | `EcrReceipt` | Fetches an earlier transaction's e-receipt URL, for a QR code. Non-financial and repeatable. |
 | `closeReceipt()` | `EcrReceiptClosed` | Asks the terminal to put its receipt away and return to its idle screen. Call it from the till's Close receipt action when the cashier is finished, not as a side effect of dismissing a dialog. Firmware too old to know this command answers `CloseReceiptRefused`. |
+| `settlement()` | `EcrSettlement` | Closes the current batch; the terminal starts as soon as this arrives, so confirm with the cashier first. Uses the full response timeout. Safe to repeat when the answer is lost. Never guarded, and never followed by an automatic inquiry. |
 | `run()` | `EcrResult` | Runs any money-moving operation. The typed methods above are the usual way in; this one is for a till that sets the type from its own form. **Rejects** with `InvalidRequestException` (nothing was sent) if the type does not move money ("<Type> is run with inquire()"), an amount is missing, a void or refund has a blank receipt number, or a reference or amount is malformed. The request is built and signed before the guard records anything. |
 | `formatDuration()` | `string` | Formats seconds as `45s`, `2m` or `1m 30s`. |
 
 Arguments follow the Windows SDK. A blank receipt number rejects with `InvalidRequestException` for a void, refund, inquiry or receipt; otherwise every character that is not a decimal digit (any Unicode `\p{Nd}`, as `char.IsDigit`) is dropped and the rest is padded to six (`24` → `000024`). Dates and the original terminal ID are sent as given when not blank; a refund without a date is sent without one. Amounts are rounded half away from zero and not judged: zero and negative amounts are sent. A merchant reference is at most 32 printable ASCII characters (counted in UTF-16 units), with no spaces, `&` or `=`, after .NET's Unicode `Trim()`; text that is not a number is the only amount refused.
 
-When a Wi-Fi sale, void or refund loses its answer with an unknown outcome and `autoInquireOnFailure` is on, the SDK asks the terminal once, on a fresh connection, what became of the transaction. An inquiry only reads, so this follow-up cannot itself move money. The finding is attached to `Failed.recovered`; it does not replace the failure, because the exchange still failed. If the follow-up throws, `recovered` is `null`.
+When a Wi-Fi or USB cable sale, void or refund loses its answer with an unknown outcome and `autoInquireOnFailure` is on, the SDK asks the terminal once, on a fresh connection, what became of the transaction. An inquiry only reads, so this follow-up cannot itself move money. The finding is attached to `Failed.recovered`; it does not replace the failure, because the exchange still failed. If the follow-up throws, `recovered` is `null`.
 
 How a channel error becomes a failure: an `EcrChannelTimeout` is `Timeout` ("The terminal did not answer within 2m. The transaction may still have completed — inquire before retrying."); an `EcrIOException` whose message contains "not valid JSON" (the unreadable answer is quoted in full) or "empty message" is `Malformed`, "closed the connection" is `ConnectionLost`, anything else is `Unreachable` with the endpoint appended.
 
@@ -498,6 +517,8 @@ class EcrWebServiceTerminal {
   inquire(receiptNumber: string, transactionDate: string, merchantReference?: string): Promise<EcrInquiry>;
   inquireByReference(originalReference: string, transactionDate?: string, merchantReference?: string): Promise<EcrInquiry>;
   closeReceipt(originalMerchantReference: string, merchantReference?: string): Promise<EcrReceiptClosed>;
+  settlement(merchantReference?: string): Promise<EcrSettlement>;
+  probeReachability(): Promise<EcrReachability>;
 
   static id(text: string): bigint | null;
 }
@@ -514,6 +535,8 @@ Constructor: the config is used as given, so the HTTP deadline is `connectTimeou
 | `inquire()` | `EcrInquiry` | By receipt number and date. |
 | `inquireByReference()` | `EcrInquiry` | Looks up the transaction sent as `originalReference`; use it for an outcome you never received. `transactionDate` is optional; do not fill in "today", because the Hub filters by that day. Rejects with `InvalidRequestException` if `originalReference` is blank or malformed. |
 | `closeReceipt()` | `EcrReceiptClosed` | Posts `/Ecr/closeReceipt` for the sale, void or refund sent as `originalMerchantReference`. Call it from the Close receipt action; it is never sent automatically. `merchantReference` is this close request's own ID; when blank, one is generated. A blank original resolves to `CloseReceiptFailed` with `Malformed`. |
+| `settlement()` | `EcrSettlement` | Posts `/Ecr/settle`. Confirm with the cashier first. A transport failure resolves to `SettlementFailed` (`ConnectionLost`). Non-numeric IDs resolve to `SettlementFailed` (`Malformed`). |
+| `probeReachability()` | `EcrReachability` | Posts `/Ecr/CheckReachability` with `probeTimeout` as the whole deadline. `reachable` only on a success envelope; `endpoint` is the Hub origin. A sale does not call this. |
 | `id()` | `bigint \| null` | The ID as `long.TryParse` reads it (surrounding white space and a leading sign allowed, within the signed 64-bit range), or `null`. |
 
 If `merchantId` or `terminalId` on the config is not numeric, money-moving calls resolve to `Failed` (with an empty merchant reference) and `Malformed`, inquiries to `InquiryFailed` with `Malformed`, and close receipt to `CloseReceiptFailed` with `Malformed`, as the Windows SDK. Nothing is sent in any of these cases. Receipt numbers and dates are sent as given (receipt numbers padded); a malformed reference or an amount that is not a number rejects with `InvalidRequestException`. If a Hub transport failure comes back to an inquiry as an answer with no data, it is reported as `InquiryFailed` (`ConnectionLost`), never as `NotFound`. An inquiry the Hub refuses with a readable answer reads as the Windows SDK reads it (usually `NotFound`). Answers are read whatever `version` they declare.
@@ -660,7 +683,9 @@ class InquiryFailed extends EcrInquiry {
 
 ### EcrReceipt family
 
-A transaction's e-receipt: `ReceiptReady`, `ReceiptUnavailable` or `ReceiptFailed`. The URL is shown as a QR code, so a till with no printer can still hand over a receipt. Wi-Fi only.
+A transaction's e-receipt: `ReceiptReady`, `ReceiptUnavailable` or `ReceiptFailed`. The URL is shown as a QR code, so a till with no printer can still hand over a receipt. Wi-Fi and USB cable only.
+
+`ReceiptReady` corresponds to .NET `EcrReceipt.Ready`.
 
 ```ts
 abstract class EcrReceipt {
@@ -670,9 +695,17 @@ abstract class EcrReceipt {
   abstract toJSON(): Record<string, unknown>;
 }
 
-class ReceiptReady extends EcrReceipt { constructor(merchantReference: string, url: string, raw: string); }
-class ReceiptUnavailable extends EcrReceipt { constructor(merchantReference: string, reason: string, raw: string); }
-class ReceiptFailed extends EcrReceipt { constructor(merchantReference: string, failure: Failure); }
+class ReceiptReady extends EcrReceipt {
+  constructor(merchantReference: string, url: string, raw: string);
+}
+
+class ReceiptUnavailable extends EcrReceipt {
+  constructor(merchantReference: string, reason: string, raw: string);
+}
+
+class ReceiptFailed extends EcrReceipt {
+  constructor(merchantReference: string, failure: Failure);
+}
 ```
 
 - **`ReceiptReady`**: the receipt is published. Put `url` in a QR code exactly as it is.
@@ -683,6 +716,8 @@ class ReceiptFailed extends EcrReceipt { constructor(merchantReference: string, 
 
 The answer to a request to put the terminal's receipt away: `ReceiptClosed`, `CloseReceiptRefused` or `CloseReceiptFailed`. Success means the terminal is idle again, whether or not it had a receipt up. Safe to repeat.
 
+`ReceiptClosed` corresponds to .NET `EcrReceiptClosed.Idle`; `CloseReceiptRefused` corresponds to .NET `EcrReceiptClosed.Refused`.
+
 ```ts
 abstract class EcrReceiptClosed {
   constructor(merchantReference: string);
@@ -691,14 +726,82 @@ abstract class EcrReceiptClosed {
   abstract toJSON(): Record<string, unknown>;
 }
 
-class ReceiptClosed extends EcrReceiptClosed { constructor(merchantReference: string, raw: string); }
-class CloseReceiptRefused extends EcrReceiptClosed { constructor(merchantReference: string, responseCode: string, reason: string, raw: string); }
-class CloseReceiptFailed extends EcrReceiptClosed { constructor(merchantReference: string, failure: Failure); }
+class ReceiptClosed extends EcrReceiptClosed {
+  constructor(merchantReference: string, raw: string);
+}
+
+class CloseReceiptRefused extends EcrReceiptClosed {
+  constructor(merchantReference: string, responseCode: string, reason: string, raw: string);
+}
+
+class CloseReceiptFailed extends EcrReceiptClosed {
+  constructor(merchantReference: string, failure: Failure);
+}
 ```
 
-- **`ReceiptClosed`**: the terminal is on its idle screen (.NET `EcrReceiptClosed.Idle`).
+- **`ReceiptClosed`**: the terminal is on its idle screen.
 - **`CloseReceiptRefused`**: the terminal answered and refused, e.g. its firmware is too old for `CLOSE_RECEIPT`. Treat it as "cannot be asked" and carry on; the receipt stays up.
 - **`CloseReceiptFailed`**: the exchange failed. Nothing changed, and the call can be repeated.
+
+### EcrSettlement family
+
+What a settlement came back as: `Settled`, `NothingToSettle`, `NotSettled` or `SettlementFailed`. The till already confirmed with the cashier; this is only the terminal's answer. The terminal's `data.settlementStatus` decides the branch, not the envelope alone: an empty batch is a success with nothing in it, and a refusal before the settlement started (busy, not idle, firmware too old) carries no status at all.
+
+`Settled`, `NothingToSettle` and `NotSettled` correspond to the .NET records of the same names; `SettlementFailed` corresponds to .NET `EcrSettlement.Failed`.
+
+```ts
+abstract class EcrSettlement {
+  constructor(merchantReference: string);
+  readonly merchantReference: string;
+  abstract outcome(): 'settled' | 'nothing_to_settle' | 'not_settled' | 'failed';
+  abstract toJSON(): Record<string, unknown>;
+}
+
+class Settled extends EcrSettlement {
+  constructor(
+    merchantReference: string,
+    batchId: string,
+    currency: string,
+    startTime: string,
+    endTime: string,
+    totalTransactions: number,
+    netAmount: string,
+    totals: Readonly<Record<string, EcrSettlementTotal>>,
+    raw: string,
+  );
+}
+
+class NothingToSettle extends EcrSettlement {
+  constructor(merchantReference: string, message: string, raw: string);
+}
+
+class NotSettled extends EcrSettlement {
+  constructor(
+    merchantReference: string,
+    responseCode: string,
+    status: string,
+    reason: string,
+    uploadedTransactions: number | null,
+    raw: string,
+  );
+}
+
+class SettlementFailed extends EcrSettlement {
+  constructor(merchantReference: string, failure: Failure);
+}
+
+class EcrSettlementTotal {
+  constructor(count: number, amount: string);
+  toJSON(): { count: number; amount: string };
+}
+```
+
+| Result | When | Fields |
+|---|---|---|
+| **`Settled`** | `success` and `settlementStatus` `SETTLED`. The batch closed. | Amounts are major units (`netAmount` `000000012500` with 3 digits reads `12.500`). `totals` always has `SALE`, `REFUND`, `VOID`, `PRE_AUTH`, `CAPTURE`, in that order, with `EcrSettlementTotal(0, '0.000')` where the terminal omitted a row. `totalTransactions` and counts are read as `int.TryParse` reads them; unreadable counts are 0. |
+| **`NothingToSettle`** | `success` and `settlementStatus` `NO_TRANSACTIONS`. | `message`: the terminal's text, or "There are no transactions to settle". |
+| **`NotSettled`** | Anything else that answered: `success: false`, no `data`, or another status (e.g. `MISMATCH`). The batch is still open. | `responseCode`, `status` (empty when the terminal refused before starting), `reason` (`errorList` first, then `message`, else "The batch was not settled"), `uploadedTransactions` (`null` when absent). |
+| **`SettlementFailed`** | The exchange failed: timeout, lost connection or cable, unreadable or unauthenticated answer, a Hub that never answered, or missing Web Service IDs (`Malformed`, nothing sent). | `failure`. The batch may or may not have closed; repeating the call is safe. |
 
 ### `EcrTransaction`
 
@@ -1044,7 +1147,7 @@ const session = EcrSessions.open(serial, plan, { logger: EcrLogger.adapt(pino({ 
 
 ## Channel
 
-How bytes reach a Wi-Fi terminal, and nothing else. Signing a request, checking the answer and deciding what a response code means all belong to `EcrTerminal`, and work the same however the bytes travel. You need this layer only to supply your own transport, e.g. for tests.
+How bytes reach a Wi-Fi or USB cable terminal, and nothing else. Signing a request, checking the answer and deciding what a response code means all belong to `EcrTerminal`, and work the same however the bytes travel. You need this layer only to supply your own transport, e.g. for tests.
 
 ### `EcrChannel`
 
@@ -1092,6 +1195,42 @@ class TcpEcrChannel implements EcrChannel {
 - Connect failures read `Connection timed out after N ms`, or a reason with the socket code, e.g. `Connection refused: nothing is listening on that port (ECONNREFUSED)`, `No route to host (EHOSTUNREACH)`, `Host name not found (ENOTFOUND)`.
 - After the request is written, a socket error reads `Terminal closed the connection: <reason>`, and a stream that ends early `Terminal closed the connection while sending the response header` (or `body`); both become `ConnectionLost`.
 
+### `SerialEcrChannel`
+
+The terminal on the USB virtual serial port the operating system assigned to the cable: 115200 baud, 8 data bits, no parity, 1 stop bit, DTR and RTS on, no handshake, which is what "MediaTek USB VCOM (Android)" enumerates as. The bytes are the same framed messages as Wi-Fi. The port is opened for each exchange and closed after it. Needs the optional `serialport` package.
+
+```ts
+class SerialEcrChannel implements EcrChannel {
+  static readonly BAUD_RATE = 115200;
+
+  constructor(
+    portName: string,                                         // 'COM8', '/dev/ttyACM0'
+    open?: ((port: string) => Promise<SerialLine>) | null,    // null: SerialLines.open()
+    presentNames?: (() => Promise<string[]>) | null,          // null: SerialPorts.presentNames()
+  );
+}
+```
+
+- `endpoint()` / `host()`: the port name, or `USB cable` when it is blank. `port()`: always 0.
+- `probe()`: never opens the port (opening and closing drops DTR, which the terminal treats as a hang-up). A blank port answers "Windows has not assigned a COM port to this terminal. Plug it in. The COM number follows the device serial and can change." On Windows, a port the system does not list answers "Windows is not listing COM8. Plug the terminal in. …". Otherwise `null`.
+- `exchange()`: frames the body, opens the port, discards stale bytes left from an earlier exchange, writes the request and reads frames until one carries this request's nonce (a frame answering an earlier request is skipped, not believed). **Rejects** with `EcrChannelTimeout` after `timeout` seconds. A failure to open, set up or drain the port before writing is an `EcrIOException` that reads as `Unreachable` (nothing was sent); a port that fails after the write reads as `ConnectionLost` (outcome unknown).
+- `open` and `presentNames` exist so a test can stand in for the port.
+
+### `UsbAccessoryEcrChannel`
+
+```ts
+class UsbAccessoryEcrChannel implements EcrChannel {
+  constructor(bus?: UsbAccessoryBus | null);
+}
+```
+
+The terminal down a USB cable with Android Open Accessory, with no COM port: pass it as `usbChannel` with `new UsbCableLink()`. `bus` defaults to `NodeUsbAccessoryBus`. `endpoint()` and `host()` are `USB cable`; `port()` is 0.
+
+- `probe()`: `null` when an accessory is on the bus or a device answers the protocol request; otherwise the reason. It opens the USB devices it can to ask them, and never sends a payment request.
+- `exchange()`: switches the terminal to accessory mode when needed (up to 15 s for it to come back), opens the accessory interface, discards stale bytes, writes the frame and reads until a frame answers this nonce. **Rejects** with `EcrChannelTimeout` when no answer comes in time; `EcrIOException` otherwise. A failure before the write maps to `Unreachable`; one during or after it to `ConnectionLost`.
+
+The channel has not been run against a real terminal: see [compatibility](compatibility.md).
+
 ### `EcrFrames`
 
 The wire framing: a 2-byte big-endian length followed by that many bytes of UTF-8 JSON. A TCP stream carries no message boundaries, so the header is what says where one message ends.
@@ -1132,6 +1271,112 @@ class EcrChannelTimeout extends EcrIOException {}
 
 ---
 
+## USB accessory
+
+What `UsbAccessoryEcrChannel` is built on. Most tills only construct the channel.
+
+```ts
+interface UsbAccessoryBus {
+  unavailable(): Promise<string | null>;
+  nothingPluggedIn(): string;
+  list(): Promise<UsbPlug[]>;
+  open(plug: UsbPlug): Promise<UsbPipe>;
+}
+
+interface UsbPipe {
+  stillPresent(): boolean;
+  controlIn(requestType: number, request: number, value: number, index: number, length: number, timeoutMs: number): Promise<Uint8Array | null>;
+  controlOut(requestType: number, request: number, value: number, index: number, data: Uint8Array, timeoutMs: number): Promise<number>;
+  bulkRead(maxBytes: number, timeoutMs: number): Promise<Uint8Array | null>;
+  bulkWrite(bytes: Uint8Array, timeoutMs: number): Promise<number>;
+  discardStale(): Promise<void>;
+  close(): Promise<void>;
+}
+
+class UsbPlug {
+  constructor(id: string, vendorId: number, productId: number);
+}
+```
+
+- `UsbAccessoryBus`: `unavailable()` says why this process cannot open a cable. `list()` and `open()` reject with `EcrIOException`.
+- `UsbPipe`: reads resolve to `null` and writes to `-1` when the transfer times out or fails.
+- `UsbPlug`: `id` (what the bus opens it by), `vendorId`, `productId`.
+- `NodeUsbAccessoryBus`: every platform, through the optional `usb` package, version 2 (libusb), loaded at run time. On Windows the device needs the WinUSB driver already attached; it installs nothing. `hasAdbInterface(config)` and `bulkEndpoints(config)` read a configuration descriptor.
+
+## Serial (USB cable)
+
+Finding and opening the COM port a USB cable terminal is on.
+
+### `SerialPorts`
+
+COM ports this computer can open. Windows labels come from Device Manager (read from the registry with `reg query`), so "MediaTek USB VCOM (Android) (COM8)" can be told apart from other USB serial devices. The macOS `/dev/tty.*` twin of a `/dev/cu.*` port is hidden, and COM ports are ordered by number. Every method that looks at the machine takes an optional `ports` list, so a till (or a test) can pass one it already has.
+
+```ts
+class SerialPorts {
+  static listFor(saved: string, terminalSerial: string, ports?: SerialPortChoice[] | null): Promise<ConnectedPorts>;
+  static portFor(saved: string, ports?: SerialPortChoice[] | null): Promise<SerialPortBinding>;
+  static list(): Promise<SerialPortChoice[]>;
+  static presentNames(): Promise<string[]>;
+  static preferred(ports: SerialPortChoice[], terminalSerial?: string): string;
+  static resolve(saved: string, ports?: SerialPortChoice[] | null): Promise<string>;
+  static deviceSerialFor(portName: string): Promise<string>;
+  static isDirectPort(value: string): boolean;
+}
+```
+
+| Method | Resolves to | Notes |
+|---|---|---|
+| `listFor()` | `ConnectedPorts` | The ports for the terminal form, and the row to select. A plugged-in device whose USB serial equals `terminalSerial` wins; then the one matching `saved` (by selection, name or serial); otherwise `preferred()`. A saved port that is not plugged in is not added to the list. |
+| `portFor()` | `SerialPortBinding` | The COM port a sale opens for `saved`, and what to store afterwards. A saved COM name is upgraded to the device's USB serial once it is known. An unplugged device serial gives an empty `port`. |
+| `list()` | `SerialPortChoice[]` | Serial devices plugged in right now, asked of the operating system on every call. Windows: `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM` for live ports, `HKLM\SYSTEM\CurrentControlSet\Enum` for labels and USB serials. Linux: ttys backed by a device in `/sys/class/tty`. macOS: `/dev/tty.*` and `/dev/cu.*`. Never rejects; empty when nothing can be read. |
+| `presentNames()` | `string[]` | The port names only (`SerialPort.GetPortNames()`). |
+| `preferred()` | `string` | Synchronous. The selection to offer first: a matching USB serial, then the Android virtual COM ("VCOM" or "MediaTek" in the label or name), then the first port. |
+| `resolve()` | `string` | The COM port to open for a saved identity. A device serial is looked up again, so a terminal moved to another USB socket opens on its new COM port. A saved COM name or device path is opened as given until the serial is learned. An unplugged device serial resolves to `""`: a stale COM number may now belong to another device. |
+| `deviceSerialFor()` | `string` | The USB serial of the device that owns this COM port now, or `""`. |
+| `isDirectPort()` | `boolean` | Synchronous. Whether the value is a COM name (`COM8`) or a device path (`/dev/…`), as opposed to a USB serial. |
+
+### `SerialPortChoice`, `ConnectedPorts`, `SerialPortBinding`
+
+```ts
+class SerialPortChoice {
+  constructor(name: string, label: string, deviceSerial?: string);
+  readonly name: string;           // COM8, /dev/ttyACM0
+  readonly label: string;          // "COM8 · MediaTek USB VCOM (Android) · device HF4349L000053"; the name when blank
+  readonly deviceSerial: string;   // USB serial; empty when the COM port follows the socket
+  selection(): string;             // what to store: the device serial, else the name
+  toJSON(): { name: string; label: string; deviceSerial: string; selection: string };
+}
+
+class ConnectedPorts {
+  readonly ports: SerialPortChoice[];   // plugged in now
+  readonly selected: string;            // the selection to store on the terminal
+}
+
+class SerialPortBinding {
+  readonly port: string;       // COM port to open now; empty when unplugged
+  readonly remember: string;   // USB serial when known, otherwise the saved COM name
+}
+```
+
+### `SerialLine`, `SerialLines`, `NodeSerialLine`
+
+```ts
+interface SerialLine {
+  write(bytes: Uint8Array): Promise<void>;                        // all of it, or EcrIOException
+  read(maxBytes: number, timeout: number): Promise<Uint8Array>;   // seconds; empty when nothing arrived in time
+  close(): Promise<void>;
+}
+
+class SerialLines {
+  static open(port: string, baudRate?: number): Promise<SerialLine>;   // rejects with EcrIOException
+}
+```
+
+- `SerialLines.open()`: a `NodeSerialLine`.
+- **`NodeSerialLine`**: the port through the optional `serialport` package, at 8N1 with DTR and RTS on. Without the package, `open()` rejects with `EcrIOException` naming it. On Windows a missing port rejects with "The port 'COM8' does not exist."; a port another program holds with "Access to the port 'COM8' is denied. …". Writes time out after 3 s.
+
+---
+
 ## Web Service
 
 Building blocks for the ECR Web Service (HTTPS to the Amwal Hub). Sessions use these on their own. Use them directly only when you make the HTTP call yourself or replace the transport.
@@ -1157,14 +1402,19 @@ class WebServiceRequests {
   static void(o: WithCurrency & { stan: string }): JsonObject;
   static refund(o: WithCurrency & { amountMinorUnits: number; stan: string; originalTransactionDate: string }): JsonObject;
   static transactionStatus(o: WithCurrency & { stan?: string; originalTransactionDate?: string; originalMerchantReference?: string }): JsonObject;
+  static inquiry(o: WithCurrency & { stan?: string; originalTransactionDate?: string; originalMerchantReference?: string }): JsonObject;
   static closeReceipt(o: Common & { originalMerchantReference: string }): JsonObject;
+  static settle(o: WithCurrency): JsonObject;
+  static checkReachability(o: WithCurrency): JsonObject;
 }
 ```
 
 - `amountMinorUnits`: minor units, so OMR 1.234 is `1234`.
 - `originalTransactionDate`: `yyyyMMdd`.
 - `transactionStatus()`: the inquiry. It looks up by receipt number when `stan` is set, and otherwise by `originalMerchantReference`.
+- `inquiry()`: the same as `transactionStatus()`, under the operation's other name.
 - `closeReceipt()`: the body for `/Ecr/closeReceipt`. A blank `originalMerchantReference` throws `InvalidArgumentException`.
+- `settle()`, `checkReachability()`: the shared identity body for `/Ecr/settle` and `/Ecr/CheckReachability`, with no `messageType` and no amount.
 - `stan` is padded leniently, as in the Windows SDK (stray characters stripped).
 - **Throws** `InvalidRequestException` for a malformed merchant reference, and `InvalidArgumentException` if the key cannot sign.
 
@@ -1227,6 +1477,8 @@ class WebServiceOperation {
   static readonly Refund: WebServiceOperation;             // '/Ecr/Refund'
   static readonly TransactionStatus: WebServiceOperation;  // '/Ecr/Inquiry'
   static readonly CloseReceipt: WebServiceOperation;       // '/Ecr/closeReceipt'
+  static readonly Settle: WebServiceOperation;             // '/Ecr/settle'
+  static readonly CheckReachability: WebServiceOperation;  // '/Ecr/CheckReachability'
   readonly value: string;
 
   static cases(): WebServiceOperation[];
@@ -1236,7 +1488,7 @@ class WebServiceOperation {
 }
 ```
 
-- `label()`: `Sale`, `Void`, `Refund`, `Transaction status`, `Close receipt`.
+- `label()`: `Sale`, `Void`, `Refund`, `Transaction status`, `Close receipt`, `Settlement`, `Check reachability`.
 - `forType()`: the REST operation for a transaction type, or `null` if it has none (receipts).
 
 ### `WebServiceApi`
@@ -1248,15 +1500,15 @@ class WebServiceApi {
   static readonly UNKNOWN_OUTCOME_STEP = 'INQUIRE_BY_MERCHANT_REFERENCE';
   constructor(config: EcrConfig, logger: EcrLogger, http?: HttpTransport | null);
   routes(): WebServiceRoutes;
-  postJson(operation: WebServiceOperation, body: JsonObject): Promise<JsonObject>;
+  postJson(operation: WebServiceOperation, body: JsonObject, deadline?: number | null): Promise<JsonObject>;
 }
 ```
 
 - `UNKNOWN_OUTCOME_STEP`: the wire value that `NextStep.InquireByMerchantReference` is read from.
 - Constructor: `http` set to `null` uses `NodeHttpTransport` with `config.caBundlePath`.
-- `postJson()`: posts `body` and resolves to the answer as JSON, never rejecting for a transport failure (an `HttpTransportException`). The deadline is `connectTimeout + responseTimeout`. A transport failure (`NO_RESPONSE`, or "Timed out after 2m 20s" when it timed out), an empty body or invalid JSON resolves to an envelope with `nextStep` set. An HTTP error that explains itself (a `message` or `errorList`), 5xx included, is returned as read, as the Windows SDK. An HTTP error with nothing readable gets `nextStep` only when its status is 5xx.
+- `postJson()`: posts `body` and resolves to the answer as JSON, never rejecting for a transport failure (an `HttpTransportException`). `deadline` is in seconds for the whole call and defaults to `connectTimeout + responseTimeout`; one limit covers connecting and answering. The body is read with no byte order mark and an invalid byte as U+FFFD. A transport failure (`NO_RESPONSE`, or "Timed out after 2m 20s" when it timed out), an empty body or invalid JSON resolves to an envelope with `nextStep` set. An HTTP error that explains itself (a `message` or `errorList`), 5xx included, is returned as read, as the Windows SDK. An HTTP error with nothing readable gets `nextStep` only when its status is 5xx.
 
-### `HttpTransport`, `HttpResponse`, `HttpTransportException`
+### `HttpTransport`
 
 Posts one JSON body and returns the answer. `NodeHttpTransport` is the default. Supply your own to route through a corporate proxy or for tests. The URL is always the one the SDK resolved for the environment.
 
@@ -1264,28 +1516,15 @@ Posts one JSON body and returns the answer. `NodeHttpTransport` is the default. 
 interface HttpTransport {
   post(url: string, body: string, headers: Record<string, string>, connectTimeout: number, totalTimeout: number): Promise<HttpResponse>;
 }
-
-class HttpResponse {
-  constructor(status: number, body: string | Uint8Array, reasonPhrase?: string);
-  readonly status: number;
-  readonly body: string | Uint8Array;
-  readonly reasonPhrase: string;
-  text(): string;
-}
-
-class HttpTransportException extends Error {
-  constructor(message: string, timedOut?: boolean, options?: { cause?: unknown });
-  readonly timedOut: boolean;
-}
 ```
 
-- `connectTimeout`: seconds to establish the connection. `totalTimeout`: seconds for the whole exchange, connection included.
-- `post()` **rejects** with `HttpTransportException` if no answer was read: DNS, TLS, connection refused or reset, or the deadline passed (`timedOut: true`). The request may have reached the Hub, so the SDK treats this as an unknown outcome.
-- `HttpResponse.body`: the answer as text, or as raw bytes so the SDK can refuse invalid UTF-8. `reasonPhrase` may be empty (HTTP/2). `text()` decodes for logs and emptiness checks only.
+- `connectTimeout`: seconds to establish the connection.
+- `totalTimeout`: seconds for the whole exchange, connection included.
+- **Rejects** with `HttpTransportException` if no answer was read.
 
 ### `NodeHttpTransport`
 
-HTTPS with Node's own `https` module. The TLS certificate and host name are always verified. Plain HTTP is accepted only because the URL is never the caller's: the SDK resolves it (always `https`), or a custom transport rewrites it, e.g. in tests. One fresh connection per call; redirects are not followed; no proxy is used.
+HTTPS with Node's own `https` module. The TLS certificate and host name are always verified. Plain HTTP is accepted only because the URL is never the caller's: the SDK resolves it (always `https`), or a custom transport rewrites it, e.g. in tests. One fresh connection per call; no proxy is used. **Never turn verification off:** the Hub's answer decides whether goods are handed over, and only TLS proves the answer came from the Hub.
 
 ```ts
 class NodeHttpTransport implements HttpTransport {
@@ -1293,8 +1532,36 @@ class NodeHttpTransport implements HttpTransport {
 }
 ```
 
-- `caBundlePath`: a PEM file of extra CA certificates, added to Node's own (`tls.rootCertificates`). Throws `RuntimeException` if it cannot be read. `NODE_EXTRA_CA_CERTS` works too. **Never turn verification off:** the Hub's answer decides whether goods are handed over, and only TLS proves the answer came from the Hub.
+- `caBundlePath`: a PEM file of extra CA certificates, added to Node's own (`tls.rootCertificates`). **Throws** `RuntimeException` if it cannot be read. `NODE_EXTRA_CA_CERTS` works too.
+- `post()` rejects with `HttpTransportException`, with `timedOut` set for a timeout. Redirects are not followed. `WebServiceApi` passes its whole deadline as both timeouts: connecting has no limit of its own.
 - Errors read e.g. `Could not resolve host (ENOTFOUND)`, `Failed to connect: connection refused (ECONNREFUSED)`, `SSL certificate problem: … (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)`, `Operation timed out after 140000 milliseconds`.
+
+### `HttpResponse`
+
+One HTTP answer: status, reason phrase (may be empty on HTTP/2) and body.
+
+```ts
+class HttpResponse {
+  constructor(status: number, body: string | Uint8Array, reasonPhrase?: string);
+  readonly status: number;
+  readonly body: string | Uint8Array;
+  readonly reasonPhrase: string;
+  text(): string;
+}
+```
+
+- `body`: the answer as text or as raw bytes. `WebServiceApi` drops a byte order mark and reads an invalid byte as U+FFFD. `text()` decodes for logs only.
+
+### `HttpTransportException`
+
+No HTTP answer was read: DNS, TLS, connection refused or reset, or the deadline passed. The request may have reached the Hub, so the SDK treats this as an unknown outcome.
+
+```ts
+class HttpTransportException extends Error {
+  constructor(message: string, timedOut?: boolean, options?: { cause?: unknown });
+  readonly timedOut: boolean;
+}
+```
 
 ---
 
@@ -1332,7 +1599,7 @@ class EcrWireResponse {
 
 ## EcrTransactionType
 
-The operations a terminal can be asked to run. Each type declares what the caller has to supply, so a till's own form can be driven from these flags instead of repeating the rules. What the terminal will accept (whether the original exists, whether it can still be voided) is decided by the terminal. Manual settlement is not offered: it is waiting on the POS-599 contract.
+The operations a terminal can be asked to run. Each type declares what the caller has to supply, so a till's own form can be driven from these flags instead of repeating the rules. What the terminal will accept (whether the original exists, whether it can still be voided) is decided by the terminal.
 
 ```ts
 class EcrTransactionType {
@@ -1342,7 +1609,8 @@ class EcrTransactionType {
   static readonly Inquiry: EcrTransactionType;
   static readonly Receipt: EcrTransactionType;
   static readonly CloseReceipt: EcrTransactionType;
-  readonly value: 'Sale' | 'Void' | 'Refund' | 'Inquiry' | 'Receipt' | 'CloseReceipt';
+  static readonly Settlement: EcrTransactionType;
+  readonly value: 'Sale' | 'Void' | 'Refund' | 'Inquiry' | 'Receipt' | 'CloseReceipt' | 'Settlement';
 
   static cases(): EcrTransactionType[];
   static tryFrom(value: string): EcrTransactionType | null;
@@ -1363,12 +1631,13 @@ class EcrTransactionType {
 | `Void` | Cancels an earlier transaction for its full amount. No card is presented. | `VOID` |
 | `Refund` | Returns money against an earlier transaction, in full or in part. The cardholder presents the card. | `REFUND` |
 | `Inquiry` | Asks what became of an earlier transaction. Read-only and safe to repeat. | `INQUIRY` |
-| `Receipt` | Asks for an earlier transaction's e-receipt URL. Wi-Fi only. | `RECEIPT` |
+| `Receipt` | Asks for an earlier transaction's e-receipt URL. Wi-Fi and USB cable only. | `RECEIPT` |
 | `CloseReceipt` | Asks the terminal to put its receipt away and return to idle. | `CLOSE_RECEIPT` |
+| `Settlement` | Closes the current batch and prints the settlement receipt. Run it with `settlement()`, after confirming with the cashier. | `SETTLEMENT` |
 
 - Instances are singletons: compare with `===` (or use them in a `switch`).
 - `tryFrom()`: the type with exactly this value, or `null`.
-- `menuOptions()`: the operations an operator picks from, in the order a till usually offers them: Sale, Void, Refund, Inquiry. Receipt and CloseReceipt are left out by design.
+- `menuOptions()`: the operations an operator picks from, in the order a till usually offers them: Sale, Void, Refund, Inquiry. Receipt, CloseReceipt and Settlement are left out by design.
 - `messageType()`: the value carried in the message's `messageType` field.
 - `displayName()`: the value, except `Close receipt` for `CloseReceipt`.
 - `requiresAmount()`: whether the caller supplies an amount (Sale, Refund). A void takes the original's amount, which only the terminal knows.

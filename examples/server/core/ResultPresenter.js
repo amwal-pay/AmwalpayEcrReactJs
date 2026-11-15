@@ -1,6 +1,9 @@
-import { Approved, Declined, EcrTransactionType, EcrWireResponse, Failed, Found, InquiryFailed, Json, NotFound } from '@amwalpay/ecr-js';
+import {
+  Approved, Declined, EcrTransactionType, EcrWireResponse, Failed, Found, InquiryFailed, Json, NotFound, NothingToSettle, NotSettled, Settled,
+  SettlementFailed,
+} from '@amwalpay/ecr-js';
 import { TransactionOutcomes } from './TransactionOutcomes.js';
-import { StateCompleted, StateFailed, StateInquired } from './TransactionState.js';
+import { StateCompleted, StateFailed, StateInquired, StateSettled } from './TransactionState.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -23,6 +26,7 @@ export class ResultPresenter {
     if (state instanceof StateCompleted) return ResultPresenter.forResult(state.result, state.type);
     if (state instanceof StateInquired) return ResultPresenter.forInquiry(state, !usesWebService, usesWebService);
     if (state instanceof StateFailed) return ResultPresenter.forFailure(state);
+    if (state instanceof StateSettled) return ResultPresenter.forSettlement(state.settlement);
     return null;
   }
 
@@ -106,6 +110,34 @@ export class ResultPresenter {
     });
   }
 
+  static forSettlement(settlement) {
+    if (settlement instanceof Settled) {
+      return model({
+        headline: 'Settled',
+        tone: 'approved',
+        amount: settlement.netAmount,
+        fields: settlementFields(settlement),
+        rawPayload: ResultPresenter.pretty(settlement.raw),
+      });
+    }
+    if (settlement instanceof NothingToSettle) {
+      return model({ headline: 'Nothing to settle', tone: 'approved', message: settlement.message, rawPayload: ResultPresenter.pretty(settlement.raw) });
+    }
+    if (settlement instanceof NotSettled) {
+      return model({
+        headline: 'Not settled',
+        tone: 'declined',
+        message: settlement.reason,
+        fields: notSettledFields(settlement),
+        rawPayload: settlement.raw !== '' ? ResultPresenter.pretty(settlement.raw) : null,
+      });
+    }
+    if (settlement instanceof SettlementFailed) {
+      return model({ headline: 'Settlement failed', tone: 'declined', message: settlement.failure.message });
+    }
+    return model({ headline: 'Settlement', tone: 'declined' });
+  }
+
   /**
    * The exchange itself failed. Not "Declined": no answer came back, so nobody
    * knows yet, and the wording has to stop an operator concluding it did not happen.
@@ -146,6 +178,41 @@ export class ResultPresenter {
       return raw;
     }
   }
+}
+
+function settlementFields(settled) {
+  const fields = [];
+  if (settled.batchId !== '') fields.push({ label: 'Batch', value: settled.batchId });
+  fields.push({ label: 'Transactions', value: String(settled.totalTransactions) });
+  const labels = { SALE: 'Sale', REFUND: 'Refund', VOID: 'Void', PRE_AUTH: 'Pre-auth', CAPTURE: 'Capture' };
+  for (const [type, label] of Object.entries(labels)) {
+    const total = settled.totals[type];
+    if (total !== undefined) fields.push({ label, value: `${total.count} · ${total.amount}` });
+  }
+  const closed = settlementTime(settled.endTime);
+  if (closed !== '') fields.push({ label: 'Closed', value: closed });
+  return fields;
+}
+
+function notSettledFields(open) {
+  const fields = [];
+  if (open.status !== '') fields.push({ label: 'Status', value: open.status });
+  if (open.responseCode !== '') fields.push({ label: 'Response code', value: open.responseCode });
+  if (open.uploadedTransactions !== null) fields.push({ label: 'Uploaded', value: String(open.uploadedTransactions) });
+  return fields;
+}
+
+/** The terminal stamps a settlement as `yyyyMMddHHmmss`. */
+function settlementTime(value) {
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(value);
+  if (m === null) return value;
+  const [, y, mo, d, h, mi, s] = m.map(Number);
+  const date = new Date(y, mo - 1, d, h, mi, s);
+  if (date.getFullYear() !== y || date.getMonth() !== mo - 1 || date.getDate() !== d || date.getHours() !== h || date.getMinutes() !== mi || date.getSeconds() !== s) {
+    return value;
+  }
+  const two = (n) => String(n).padStart(2, '0');
+  return `${two(d)} ${MONTHS[mo - 1]} ${y} ${two(h)}:${two(mi)}:${two(s)}`;
 }
 
 function nonEmpty(fields) {

@@ -3,11 +3,12 @@ import { EcrOpenedSession } from './EcrOpenedSession.js';
 import { EcrSessionPlan } from './EcrSessionPlan.js';
 import { EcrTerminal } from './EcrTerminal.js';
 import { EcrWebServiceTerminal } from './EcrWebServiceTerminal.js';
-import { InvalidArgumentException } from './exception/errors.js';
+import type { EcrChannel } from './channel/EcrChannel.js';
+import { InvalidArgumentException, LogicException } from './exception/errors.js';
 import { MerchantReference } from './internal/MerchantReference.js';
-import { trim } from './internal/text.js';
+import { NetText } from './internal/NetText.js';
 import { Validate } from './internal/Validate.js';
-import { type EcrLink, LanLink, WebServiceLink } from './link/EcrLink.js';
+import { type EcrLink, LanLink, UsbCableLink, WebServiceLink } from './link/EcrLink.js';
 import { EcrLogger } from './log/EcrLogger.js';
 import type { FinancialGuard } from './safety/FinancialGuard.js';
 import type { HttpTransport } from './webservice/http/HttpTransport.js';
@@ -23,6 +24,11 @@ export interface OpenOptions {
    * built on a shared journal and lock when several servers drive the same terminal.
    */
   guard?: FinancialGuard | null;
+  /**
+   * Required for a USB cable plan, ignored otherwise: builds the channel, e.g.
+   * `() => new SerialEcrChannel('COM8')`.
+   */
+  usbChannel?: (() => EcrChannel) | null;
 }
 
 /**
@@ -47,7 +53,7 @@ export class EcrSessions {
   static plan(link: EcrLink, config: EcrConfig, rawSecureHashKey: string | null = null): EcrSessionPlan {
     const issues: string[] = [];
 
-    const key = trim(rawSecureHashKey ?? config.secureHashKey);
+    const key = NetText.trim(rawSecureHashKey ?? config.secureHashKey);
     const keyValid = EcrConfig.isValidSecureHashKey(key);
     if (key !== '' && !keyValid) issues.push('Secure hash key must be an even-length hex string of at least 16 characters');
     let resolved = config.with({ secureHashKey: key !== '' && keyValid ? key : '' });
@@ -73,6 +79,9 @@ export class EcrSessions {
         ? EcrConfig.WEB_SERVICE_RESPONSE_TIMEOUT
         : resolved.responseTimeout;
       resolved = resolved.with({ merchantId, terminalId, responseTimeout });
+    } else if (link instanceof UsbCableLink) {
+      // Nothing to validate: a cable has no address to get wrong. Whether
+      // one is plugged in is answered by the probe, not by configuration.
     } else {
       throw new InvalidArgumentException('Unsupported ECR link: ' + (link as object)?.constructor?.name);
     }
@@ -83,18 +92,24 @@ export class EcrSessions {
   }
 
   /**
-   * Opens the transport `plan` describes. One dispatch for Wi-Fi and Web
-   * Service, so sale, inquiry and recovery cannot diverge on which client
-   * they build.
+   * Opens the transport `plan` describes. One dispatch for Wi-Fi, USB cable
+   * and Web Service, so sale, inquiry and recovery cannot diverge on which
+   * client they build.
    *
    * @param terminalSerial The terminal's serial number, as registered.
    * @throws InvalidArgumentException the plan has issues
+   * @throws LogicException a USB cable plan without `usbChannel`
    */
   static open(terminalSerial: string, plan: EcrSessionPlan, options: OpenOptions = {}): EcrOpenedSession {
     if (!plan.isReady()) {
       throw new InvalidArgumentException('Cannot open a session with unresolved issues: ' + plan.issues().join(', '));
     }
     const logger = options.logger ?? EcrLogger.none();
+    if (plan.usesUsbCable()) {
+      const channel = options.usbChannel?.() ?? null;
+      if (channel === null) throw new LogicException('USB cable sessions require a channel factory');
+      return new EcrOpenedSession(plan, EcrSessions.usbCableTerminal(terminalSerial, plan, channel, { logger, guard: options.guard ?? null }), null);
+    }
     if (plan.usesLan()) {
       return new EcrOpenedSession(plan, EcrSessions.lanTerminal(terminalSerial, plan, { logger, guard: options.guard ?? null }), null);
     }
@@ -111,6 +126,26 @@ export class EcrSessions {
   static lanTerminal(terminalSerial: string, plan: EcrSessionPlan, options: Omit<OpenOptions, 'httpTransport'> = {}): EcrTerminal {
     if (!(plan.link instanceof LanLink)) throw new InvalidArgumentException('The plan is not for Wi-Fi ECR');
     return new EcrTerminal(plan.link.host, terminalSerial, plan.config, {
+      logger: options.logger ?? null,
+      guard: options.guard ?? null,
+    });
+  }
+
+  /**
+   * A terminal reached down a USB cable.
+   *
+   * The channel comes from the caller because finding a cable is a platform
+   * job. Everything above the channel is identical to {@link lanTerminal}: the
+   * same signing, the same messages, the same answers.
+   */
+  static usbCableTerminal(
+    terminalSerial: string,
+    plan: EcrSessionPlan,
+    channel: EcrChannel,
+    options: Pick<OpenOptions, 'logger' | 'guard'> = {},
+  ): EcrTerminal {
+    if (!plan.usesUsbCable()) throw new InvalidArgumentException('The plan is not for USB cable ECR');
+    return new EcrTerminal(channel, terminalSerial, plan.config, {
       logger: options.logger ?? null,
       guard: options.guard ?? null,
     });

@@ -101,7 +101,7 @@ describe('terminals, settings and meta', () => {
 
   test('the config card shows the plan before anyone pays', async () => {
     await web.call('POST', '/api/terminals', { name: 'Hub', serialNumber: 'WS-1', ecrMode: 4, merchantId: '10001', terminalId: '20002' });
-    await web.call('POST', '/api/terminals', { name: 'Cable', serialNumber: 'USB-1', ecrMode: 1 });
+    await web.call('POST', '/api/terminals', { name: 'Cable', serialNumber: 'USB-1', ecrMode: 1, comPort: 'NO-SUCH-CABLE' });
 
     const ws = (await web.call('GET', '/api/terminals/WS-1/config')).json;
     expect(ws.transportLabel).toBe('HTTPS Web Service (JSON HMAC)');
@@ -118,8 +118,11 @@ describe('terminals, settings and meta', () => {
     expect(await web.log()).toContain('[Web Service] selected WS-1 (Web Service)');
 
     const usb = (await web.call('GET', '/api/terminals/USB-1/config')).json;
-    expect(usb.isSupported).toBe(false);
-    expect(usb.issues).toContain('USB Cable is not supported in this sample');
+    expect(usb.isSupported).toBe(true);
+    expect(usb.supportsSettlement).toBe(true);
+    expect(usb.isReady, 'a cable that is not plugged in cannot start a sale').toBe(false);
+    expect(usb.issues).toContain('Plug in device NO-SUCH-CABLE. Windows assigns its COM port from that serial, and the number can change.');
+    expect(usb.transportLabel).toBe('USB Cable');
     expect((await web.call('GET', '/api/terminals/NOPE/config')).status).toBe(404);
   });
 
@@ -140,7 +143,9 @@ describe('terminals, settings and meta', () => {
     expect(inquiry.layouts['01'].originalDate).toBe(false);
 
     expect(meta.modes.map((m) => m.value)).toEqual([1, 2, 3, 4]);
-    expect(meta.modes.map((m) => m.supported)).toEqual([false, true, false, true]);
+    expect(meta.modes.map((m) => m.supported)).toEqual([true, true, false, true]);
+    expect(meta.modes[0].note).toContain('virtual serial port');
+    expect(meta.modes[0].hint).toBe('');
     expect(meta.environments).toEqual(['SIT', 'UAT', 'PROD']);
     expect(meta.amount).toEqual({ min: '0.010', max: '100000.000', fractionDigits: 3, maxDigits: 9 });
     expect(meta.merchantReferenceMaxLength).toBe(32);

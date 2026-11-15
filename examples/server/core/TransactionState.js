@@ -1,6 +1,6 @@
 /**
  * What the transaction screen is showing: Idle, Checking, InProgress,
- * Completed, Inquired or Failed.
+ * Completed, Inquired, Failed or Settled.
  */
 export class TransactionState {
   isBusy() {
@@ -9,10 +9,10 @@ export class TransactionState {
 
   /** A state the operator has to acknowledge before doing anything else. */
   isResult() {
-    return this instanceof StateCompleted || this instanceof StateInquired || this instanceof StateFailed;
+    return this instanceof StateCompleted || this instanceof StateInquired || this instanceof StateFailed || this instanceof StateSettled;
   }
 
-  /** `idle`, `checking`, `inProgress`, `completed`, `inquired` or `failed`. */
+  /** `idle`, `checking`, `inProgress`, `completed`, `inquired`, `failed` or `settled`. */
   name() {
     throw new Error('abstract');
   }
@@ -96,5 +96,17 @@ export class StateFailed extends TransactionState {
 
   name() {
     return 'failed';
+  }
+}
+
+/** A settlement was answered. An exchange that never completed is StateFailed, so the cashier can try again. */
+export class StateSettled extends TransactionState {
+  constructor(settlement) {
+    super();
+    this.settlement = settlement;
+  }
+
+  name() {
+    return 'settled';
   }
 }

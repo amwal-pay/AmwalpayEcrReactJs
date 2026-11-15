@@ -1,7 +1,7 @@
 /**
  * @amwalpay/ecr-js — drive an Amwal POS terminal from a Node.js till:
- * sale, void, refund, inquiry, e-receipt and close receipt, over Wi-Fi/LAN or
- * the Amwal ECR Web Service.
+ * sale, void, refund, inquiry, e-receipt, close receipt and settlement, over
+ * Wi-Fi, USB cable or the Amwal ECR Web Service.
  *
  * Everything exported here is API. Modules under `internal/` that are not
  * re-exported below, and anything marked `@internal`, can change without notice.
@@ -19,7 +19,7 @@ export { EcrSdk } from './EcrSdk.js';
 export { Amount } from './Amount.js';
 
 // Links
-export { EcrLink, LanLink, WebServiceLink } from './link/EcrLink.js';
+export { EcrLink, LanLink, UsbCableLink, WebServiceLink } from './link/EcrLink.js';
 
 // Terminals
 export { EcrTerminal, type EcrTerminalOptions, type OriginalOptions, type RunOptions } from './EcrTerminal.js';
@@ -34,6 +34,7 @@ export {
   EcrInquiry, Found, NotFound, InquiryFailed,
   EcrReceipt, ReceiptReady, ReceiptUnavailable, ReceiptFailed,
   EcrReceiptClosed, ReceiptClosed, CloseReceiptRefused, CloseReceiptFailed,
+  EcrSettlement, EcrSettlementTotal, Settled, NothingToSettle, NotSettled, SettlementFailed,
 } from './result/results.js';
 export { EcrTransaction, type EcrTransactionFields } from './result/EcrTransaction.js';
 export { NextStep } from './result/NextStep.js';
@@ -63,6 +64,17 @@ export { Redactor } from './log/Redactor.js';
 export { type EcrChannel, EcrIOException, EcrChannelTimeout } from './channel/EcrChannel.js';
 export { TcpEcrChannel } from './channel/TcpEcrChannel.js';
 export { EcrFrames } from './channel/EcrFrames.js';
+export { SerialEcrChannel } from './channel/SerialEcrChannel.js';
+export { UsbAccessoryEcrChannel } from './channel/UsbAccessoryEcrChannel.js';
+
+// USB cable: serial ports
+export { SerialLines, type SerialLine } from './serial/SerialLines.js';
+export { NodeSerialLine } from './serial/NodeSerialLine.js';
+export { SerialPorts, SerialPortChoice, ConnectedPorts, SerialPortBinding } from './serial/SerialPorts.js';
+
+// USB cable: Android Open Accessory
+export { UsbPlug, type UsbAccessoryBus, type UsbPipe } from './usb/UsbAccessoryBus.js';
+export { NodeUsbAccessoryBus } from './usb/NodeUsbAccessoryBus.js';
 
 // Web Service
 export { WebServiceRequests } from './webservice/WebServiceRequests.js';

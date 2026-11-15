@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ReceiptUnavailable } from '@amwalpay/ecr-js';
+import { EcrTransactionType, ReceiptUnavailable } from '@amwalpay/ecr-js';
 import { decodeState, encodeState } from '../core/stateCodec.js';
 import { TransactionEngine } from '../core/TransactionEngine.js';
 import { TransactionOutcomes } from '../core/TransactionOutcomes.js';
 import { TransactionRequest } from '../core/TransactionRequest.js';
-import { StateChecking, StateCompleted, StateFailed, StateIdle, StateInProgress, StateInquired } from '../core/TransactionState.js';
+import { StateChecking, StateCompleted, StateFailed, StateIdle, StateInProgress, StateInquired, StateSettled } from '../core/TransactionState.js';
 
 /**
  * One operator flow at a moment, read in one go so state and version belong together.
@@ -170,9 +170,9 @@ export class TransactionRegistry {
     const run = this.#runs.get(id);
     if (run === undefined) return ['notFound'];
     const state = run.state;
-    if (!(state instanceof StateCompleted)) return ['notApplicable', null];
+    if (!(state instanceof StateCompleted) && !(state instanceof StateSettled)) return ['notApplicable', null];
     let original = '';
-    if (run.usesWebService && state.type.movesMoney()) original = state.result.merchantReference;
+    if (state instanceof StateCompleted && run.usesWebService && state.type.movesMoney()) original = state.result.merchantReference;
     if (run.usesWebService && original.trim() === '') {
       return ['notApplicable', 'Close receipt needs the sale / void / refund reference'];
     }
@@ -303,6 +303,10 @@ export class TransactionRegistry {
       return state instanceof StateChecking && request.merchantReference === ''
         ? new StateFailed(message + ' Nothing was sent to the terminal.')
         : new StateFailed(message + ' If the request had already reached the terminal, it may still complete.', request.merchantReference);
+    }
+    if (request.type === EcrTransactionType.Settlement) {
+      // Safe to repeat: a batch that closed answers "nothing to settle" the next time.
+      return new StateFailed(`${message} The batch may or may not have closed; run the settlement again to find out.`);
     }
     return new StateFailed(
       message,

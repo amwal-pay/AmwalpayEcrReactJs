@@ -63,6 +63,8 @@ export interface TerminalView {
   port: number;
   terminalId: string;
   merchantId: string;
+  /** USB cable: the device serial when the system reported one, otherwise the COM name. Empty for other modes. */
+  comPort: string;
   displayName: string;
   connectionSummary: string;
   supported: boolean;
@@ -83,6 +85,32 @@ export interface TerminalForm {
   port: string;
   terminalId: string;
   merchantId: string;
+  /** USB cable: the {@link SerialPortView.selection} of the chosen device. */
+  comPort?: string;
+}
+
+/** One serial device plugged in now. */
+export interface SerialPortView {
+  /** The COM port assigned at this moment. */
+  name: string;
+  /** Device Manager text when Windows has it, otherwise the name. */
+  label: string;
+  deviceSerial: string;
+  /** What to store on the terminal: the device serial when it has one, otherwise the COM name. */
+  selection: string;
+}
+
+/** `GET /api/serial-ports`. */
+export interface SerialPortListView {
+  ports: SerialPortView[];
+  /** The {@link SerialPortView.selection} to offer first. */
+  selected: string;
+}
+
+/** `POST /api/transactions/reachability`. */
+export interface ReachabilityView {
+  reachable: boolean;
+  message: string;
 }
 
 /** `GET /api/terminals/{serial}/config`: what the SDK plan makes of a terminal. */
@@ -98,6 +126,7 @@ export interface ConfigView {
   isReady: boolean;
   isSupported: boolean;
   usesWebService: boolean;
+  supportsSettlement: boolean;
 }
 
 /** One signing key, write-only: whether it is set, never its value. */
@@ -157,7 +186,7 @@ export interface DialogView {
   canCloseReceipt: boolean;
 }
 
-export type TransactionState = 'idle' | 'checking' | 'inProgress' | 'completed' | 'inquired' | 'failed';
+export type TransactionState = 'idle' | 'checking' | 'inProgress' | 'completed' | 'inquired' | 'failed' | 'settled';
 
 /** One run on the server, as a poll returns it. */
 export interface TransactionView {

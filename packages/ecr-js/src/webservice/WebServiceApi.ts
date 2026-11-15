@@ -1,6 +1,7 @@
 import type { EcrConfig } from '../EcrConfig.js';
 import { EcrWireResponse } from '../EcrWireResponse.js';
 import { formatDuration } from '../internal/duration.js';
+import { NetText } from '../internal/NetText.js';
 import { Json, JsonException, JsonObject } from '../json/Json.js';
 import type { EcrLogger } from '../log/EcrLogger.js';
 import { HttpTransportException, type HttpResponse, type HttpTransport } from './http/HttpTransport.js';
@@ -40,8 +41,12 @@ export class WebServiceApi {
     return this.routesFor;
   }
 
-  /** Posts `body` and returns the answer as JSON, never throwing for a transport failure. */
-  async postJson(operation: WebServiceOperation, body: JsonObject): Promise<JsonObject> {
+  /**
+   * Posts `body` and returns the answer as JSON, never throwing for a transport failure.
+   *
+   * @param deadline Seconds for the whole call. Null: connect + answer timeout.
+   */
+  async postJson(operation: WebServiceOperation, body: JsonObject, deadline: number | null = null): Promise<JsonObject> {
     const started = performance.now();
     const payload = Json.write(body);
     const url = this.routesFor.url(operation);
@@ -49,38 +54,41 @@ export class WebServiceApi {
     WebServiceHttpLog.request(this.logger, operation, url, this.config.environment, payload);
     this.logSigning(body);
 
-    const deadline = this.config.connectTimeout + this.config.responseTimeout;
+    // Connect and read budgets are separate in the terminal API; over HTTP
+    // they are one deadline covering both.
+    const limit = deadline ?? this.config.connectTimeout + this.config.responseTimeout;
     let response: HttpResponse;
     try {
       response = await this.http.post(
         url,
         payload,
         { 'Content-Type': 'application/json; charset=utf-8', Accept: 'application/json' },
-        this.config.connectTimeout,
-        deadline,
+        limit,
+        limit,
       );
     } catch (error) {
       if (!(error instanceof HttpTransportException)) throw error;
       const message = error.timedOut
-        ? 'Timed out after ' + formatDuration(deadline)
+        ? 'Timed out after ' + formatDuration(limit)
         : error.message !== '' ? error.message : 'Web Service request failed';
       WebServiceHttpLog.error(this.logger, operation, message, elapsed(started));
       return WebServiceApi.errorBody('NO_RESPONSE', message);
     }
 
     const status = response.status;
-    const text = response.text();
+    const text = WebServiceApi.readText(response.body);
     const took = elapsed(started);
-    WebServiceHttpLog.response(this.logger, operation, status, took, text.trim() === '' ? '<empty>' : text);
+    const blank = NetText.isBlank(text);
+    WebServiceHttpLog.response(this.logger, operation, status, took, blank ? '<empty>' : text);
 
-    if (text.trim() === '') {
+    if (blank) {
       WebServiceHttpLog.error(this.logger, operation, `Empty response (${response.reasonPhrase})`, took);
       return WebServiceApi.errorBody(String(status), `Empty response from Web Service (${response.reasonPhrase})`);
     }
 
     let parsed: JsonObject;
     try {
-      parsed = Json.parseObject(response.body);
+      parsed = Json.parseObject(text);
     } catch (error) {
       if (!(error instanceof JsonException)) throw error;
       WebServiceHttpLog.error(this.logger, operation, 'Invalid JSON: ' + error.message, took);
@@ -99,6 +107,17 @@ export class WebServiceApi {
     }
 
     return parsed;
+  }
+
+  /**
+   * The body as text, as `ReadAsStringAsync` reads it: no byte order mark, and an
+   * invalid byte becomes U+FFFD. One stray byte in a card holder's name must not
+   * turn an approved sale into a lost answer, as it does not on Wi-Fi either.
+   */
+  private static readText(body: string | Uint8Array): string {
+    if (typeof body === 'string') return body.startsWith('﻿') ? body.slice(1) : body;
+    const bom = body.length >= 3 && body[0] === 0xef && body[1] === 0xbb && body[2] === 0xbf;
+    return NetText.scrubUtf8(bom ? body.subarray(3) : body);
   }
 
   private logSigning(body: JsonObject): void {

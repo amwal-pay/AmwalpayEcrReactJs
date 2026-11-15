@@ -3,9 +3,10 @@
 The JavaScript port of the Amwal ECR web sample
 ([AmwalpayEcrWindowsExample / AmwalECR-Web-Example](https://github.com/amwal-pay/AmwalpayEcrWindowsExample),
 and its PHP port in `amwalpay/ecr-php`): register POS terminals, key an amount in the browser, pick a
-terminal, run a sale, void, refund or inquiry over **Wi-Fi** or the **ECR Web Service**. The page is
+terminal, run a sale, void, refund, inquiry or settlement over **Wi-Fi**, **USB cable** or the **ECR
+Web Service**, and on Web Service check reachability. The page is
 the web sample's page rebuilt in React on `@amwalpay/ecr-react`: the same markup, ids, styles, wording
-and behaviour. Behind it, the same 21-route JSON API is written in Node.js, along with a port of the
+and behaviour. Behind it, the same 24-route JSON API is written in Node.js, along with a port of the
 samples' shared Core (terminal store, form rules, transaction engine, outcome classification, result
 wording), so behaviour and wording match the Windows and PHP samples.
 
@@ -74,6 +75,14 @@ port `19100`) → **Transaction** → amount → **Start transaction**. Useful f
 `--partial`, `--delay 8` (then **Cancel**, or reload the page), `--drop-sale`,
 `--drop-sale --drop-first-inquiry`, `--not-found`, `--busy`, `--no-close-receipt`.
 
+### USB cable
+
+Plug the terminal into the computer running the server, with the driver Amwal provides installed. The
+`serialport` package comes in as an optional dependency of this example. Set the Wi-Fi key, **Add
+terminal** in mode USB Cable, press **Refresh** and choose the MediaTek USB VCOM device. The till stores
+the device serial and looks the COM port up again when a sale or settlement starts, because the number
+can change.
+
 ### Web Service
 
 Calls the Amwal Hub over HTTPS (`ecrMode: 4`), not a terminal IP. You need credentials from Amwal.
@@ -122,7 +131,10 @@ JSON in, JSON out. Mutating calls (`POST`, `PUT`, `DELETE`) **must** send
 | `GET /api/terminals/{serial}/config` | The config card: what the SDK plan makes of the terminal, before paying |
 | `GET /api/settings`, `PUT /api/settings/environment` | Environment; never a key |
 | `PUT/DELETE /api/settings/keys/{wifi\|webService}` | Replace or clear a key (write-only) |
+| `GET /api/serial-ports?serial=&saved=` | The USB devices plugged in now: `{ ports, selected }` |
 | `GET/POST /api/transactions` | Un-acknowledged runs (newest first); start one (`202`, `422`, `409`) |
+| `POST /api/transactions/settlement` | Close the current batch (`202`, same poll as a sale) |
+| `POST /api/transactions/reachability` | Web Service only: `{ reachable, message }`. Does not start a transaction |
 | `GET /api/transactions/{id}` | Poll the state |
 | `POST /api/transactions/{id}/cancel` | Stop waiting |
 | `POST /api/transactions/{id}/inquire` | Look an unknown outcome up by its reference |
@@ -134,7 +146,7 @@ JSON in, JSON out. Mutating calls (`POST`, `PUT`, `DELETE`) **must** send
 
 Finished transactions nobody acknowledged are kept for 12 hours, then dropped.
 
-## Behind IIS, nginx or a service manager
+## IIS and nginx
 
 The Node server is enough for one till. In front of it, or as a service:
 
@@ -195,6 +207,12 @@ unknown outcome with its reference.
   would refuse it until reconciled.
 - Closing the result dialog acknowledges it, including an unknown outcome; the reference stays in the
   debug log and in the SDK journal.
-- USB cable and Bluetooth can be registered (to match the Android and Windows terminal lists) but not
-  run: the JavaScript SDK opens Wi-Fi and Web Service only.
-- Web Service is not exercised against a real Hub by the tests.
+- USB cable runs in the process that hosts the site, so the cable has to be plugged into that computer.
+  It uses the COM port, like the Windows sample; the SDK's `UsbAccessoryEcrChannel` is not offered here.
+  Bluetooth can be registered, to match the Android and Windows terminal lists, but not run.
+- A Web Service settlement result has no sale, void or refund reference, so **Close receipt** answers
+  `409` there.
+- Cancelling a settlement only stops the wait and returns to idle. The batch may still close; run the
+  settlement again to find out, which is safe.
+- USB cable and the Web Service buttons are not exercised against real hardware or a real Hub by the
+  tests.

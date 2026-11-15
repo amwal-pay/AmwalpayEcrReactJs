@@ -1,5 +1,5 @@
 import type {
-  CloseReceiptView, ConfigView, KeyKind, LogView, MetaView, SettingsView, TerminalForm, TerminalListView,
+  CloseReceiptView, ConfigView, KeyKind, LogView, MetaView, ReachabilityView, SerialPortListView, SettingsView, TerminalForm, TerminalListView,
   TerminalView, TransactionForm, TransactionView,
 } from './types.js';
 
@@ -31,6 +31,8 @@ export interface EcrClientOptions {
 /** The till server's API, route for route. */
 export interface EcrClient {
   meta(): Promise<MetaView>;
+  /** What is plugged in now, for a USB device picker. */
+  serialPorts(serial?: string, saved?: string): Promise<SerialPortListView>;
   terminals(): Promise<TerminalListView>;
   addTerminal(form: TerminalForm): Promise<TerminalView>;
   saveTerminal(serial: string, form: TerminalForm): Promise<TerminalView>;
@@ -42,6 +44,10 @@ export interface EcrClient {
   clearKey(kind: KeyKind): Promise<SettingsView>;
   pending(): Promise<{ transactions: TransactionView[] }>;
   start(form: TransactionForm): Promise<TransactionView>;
+  /** Closes the terminal's current batch. Confirm with the cashier first: it starts as soon as the request arrives. */
+  settle(terminalSerial: string): Promise<TransactionView>;
+  /** Web Service only: asks the Hub whether the terminal is reachable. Starts no transaction. */
+  reachability(terminalSerial: string): Promise<ReachabilityView>;
   transaction(id: string): Promise<TransactionView>;
   cancel(id: string): Promise<TransactionView>;
   inquire(id: string): Promise<TransactionView>;
@@ -94,6 +100,13 @@ export function createEcrClient(options: EcrClientOptions = {}): EcrClient {
 
   return {
     meta: () => request('GET', '/api/meta'),
+    serialPorts: (serial = '', saved = '') => {
+      const query = new URLSearchParams();
+      if (serial !== '') query.set('serial', serial);
+      if (saved !== '') query.set('saved', saved);
+      const text = query.toString();
+      return request('GET', `/api/serial-ports${text !== '' ? `?${text}` : ''}`);
+    },
     terminals: () => request('GET', '/api/terminals'),
     addTerminal: (form) => request('POST', '/api/terminals', form),
     saveTerminal: (serial, form) => request('PUT', `/api/terminals/${enc(serial)}`, form),
@@ -105,6 +118,8 @@ export function createEcrClient(options: EcrClientOptions = {}): EcrClient {
     clearKey: (kind) => request('DELETE', `/api/settings/keys/${enc(kind)}`),
     pending: () => request('GET', '/api/transactions'),
     start: (form) => request('POST', '/api/transactions', form),
+    settle: (terminalSerial) => request('POST', '/api/transactions/settlement', { terminalSerial }),
+    reachability: (terminalSerial) => request('POST', '/api/transactions/reachability', { terminalSerial }),
     transaction: (id) => request('GET', `/api/transactions/${enc(id)}`),
     cancel: (id) => request('POST', `/api/transactions/${enc(id)}/cancel`),
     inquire: (id) => request('POST', `/api/transactions/${enc(id)}/inquire`),
