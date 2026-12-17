@@ -14,6 +14,7 @@
   --brand-text: #0B5FFF;      /* brand blue used as text on the page surface */
   --approved: #1B8A3A;
   --declined: #C62828;
+  --unknown: #B26A00;
 
   --background: #FFFBFE;
   --surface: #FFFBFE;
@@ -41,6 +42,7 @@
     --brand-text: #9DBBFF;
     --approved: #62D183;
     --declined: #FF8A80;
+    --unknown: #FFB74D;
 
     --background: #1C1B1F;
     --surface: #1C1B1F;
@@ -302,10 +304,12 @@ dialog.modal form { display: flex; flex-direction: column; min-height: 0; max-he
 .r-icon { display: block; width: 64px; height: 64px; margin: 0 auto; }
 .r-icon.approved { fill: var(--approved); }
 .r-icon.declined { fill: var(--declined); }
+.r-icon.uncertain { fill: var(--unknown); }
 
 .headline { font-size: 22px; font-weight: 600; text-align: center; }
 .headline.approved { color: var(--approved); }
 .headline.declined { color: var(--declined); }
+.headline.uncertain { color: var(--unknown); }
 
 .amount-line { display: flex; justify-content: center; align-items: center; gap: 8px; font-size: 22px; font-weight: 600; }
 .omr { height: 18px; width: auto; fill: var(--on-surface); }

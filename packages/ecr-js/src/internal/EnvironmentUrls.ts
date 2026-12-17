@@ -13,7 +13,7 @@ import { rtrim } from './text.js';
 export class EnvironmentUrls {
   private static readonly SIT = 'https://test.amwalpg.com:25452';
   private static readonly UAT = 'https://test.amwalpg.com:25453';
-  private static readonly PROD = 'https://pos.amwalpg.com';
+  private static readonly PROD = 'https://ecrgateway.amwalpg.com';
 
   static hub(environment: EcrEnvironment): string {
     const url = environment === EcrEnvironment.UAT ? EnvironmentUrls.UAT

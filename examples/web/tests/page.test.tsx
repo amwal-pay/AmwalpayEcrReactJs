@@ -119,6 +119,9 @@ describe('the page', () => {
 
     await until(() => $('#dlg-result').hasAttribute('open'));
     expect($('#r-headline').textContent).toBe('Approved');
+    // Exactly one result icon: the tick, never the tick and the cross together.
+    expect(document.querySelectorAll('#dlg-result .r-icon')).toHaveLength(1);
+    expect(document.querySelector('#r-icon-approved')).not.toBeNull();
     expect($('#r-amount-text').textContent).toBe('2.500');
     expect($('#r-close-receipt').hasAttribute('hidden')).toBe(false);
 

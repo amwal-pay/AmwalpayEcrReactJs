@@ -67,7 +67,7 @@ describe('routes', () => {
     expect(uat.url(WebServiceOperation.Refund)).toBe('https://test.amwalpg.com:25453/Ecr/Refund');
     expect(uat.url(WebServiceOperation.TransactionStatus)).toBe('https://test.amwalpg.com:25453/Ecr/Inquiry');
     expect(uat.url(WebServiceOperation.CloseReceipt)).toBe('https://test.amwalpg.com:25453/Ecr/closeReceipt');
-    expect(prod.url(WebServiceOperation.Sale)).toBe('https://pos.amwalpg.com/Ecr/Sale');
+    expect(prod.url(WebServiceOperation.Sale)).toBe('https://ecrgateway.amwalpg.com/Ecr/Sale');
     expect(sit.pathFor(EcrTransactionType.Receipt)).toBeNull();
     expect(WebServiceOperation.TransactionStatus.label()).toBe('Transaction status');
   });
